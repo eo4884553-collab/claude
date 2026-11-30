@@ -304,6 +304,7 @@ button.mesa-btn.selected{outline:3px solid var(--accent); outline-offset:2px;}
   .tablewrap{overflow:visible!important; max-height:none!important;}
 }
 .print-only-header{display:none;}
+.print-patrocinios-area{display:none;}
 /* impressão de "Custos por categoria" (Entradas PMO) — mesma ideia do print da lupa acima (isolar
    só o conteúdo que importa), mas sem precisar reparentar pro <body>: aqui o conteúdo já é normal
    (não é position:fixed como a lupa), então só esconder o resto da página já deixa a paginação
@@ -316,6 +317,14 @@ button.mesa-btn.selected{outline:3px solid var(--accent); outline-offset:2px;}
   body.printing-costgroups .print-costgroups-area .print-only-header{display:block!important;}
   body.printing-costgroups .costitem-drag-handle, body.printing-costgroups .costitem-row .rm{display:none!important;}
   body.printing-costgroups .print-costgroups-area input{border:none!important; background:transparent!important; color:#000!important;}
+}
+/* mesma ideia acima, pra "Patrocínios" — ver ACTIONS.imprimirPatrocinios e patrociniosPrintArea() */
+@media print{
+  body.printing-patrocinios #sidebar, body.printing-patrocinios .mobile-topbar, body.printing-patrocinios #mobileBackdrop{display:none!important;}
+  body.printing-patrocinios #view > *:not(.print-patrocinios-area){display:none!important;}
+  body.printing-patrocinios .print-patrocinios-area{display:block!important;}
+  body.printing-patrocinios .print-patrocinios-area .print-only-header{display:block!important;}
+  body.printing-patrocinios .tablewrap{overflow:visible!important; max-height:none!important;}
 }
 .lb-row-click{cursor:pointer;}
 .lb-row-click:hover td{background:var(--accent-soft);}
@@ -3362,6 +3371,12 @@ ACTIONS.imprimirCustoCategoria = ()=>{ document.body.classList.add('printing-cos
 if(typeof window!=='undefined'){
   window.addEventListener('afterprint', ()=> document.body.classList.remove('printing-costgroups'));
 }
+// mesma ideia, pra "Patrocínios" (ver patrociniosPrintArea() — tabela própria pra impressão, já
+// com todas as empresas/cotas abertas, independente do que está expandido/recolhido na tela)
+ACTIONS.imprimirPatrocinios = ()=>{ document.body.classList.add('printing-patrocinios'); window.print(); };
+if(typeof window!=='undefined'){
+  window.addEventListener('afterprint', ()=> document.body.classList.remove('printing-patrocinios'));
+}
 // move a lupa aberta (se tiver uma) pra virar filha direta de <body> antes de imprimir — e devolve
 // pro lugar de origem depois (ver nota grande no @media print acima, sobre por que isso é
 // necessário pra imprimir uma lista longa por inteiro, sem cortar no que já estava visível na
@@ -4006,6 +4021,23 @@ function custoCategoriaImportResultPanel(r){
 }
 function readonlyRow(label, value){
   return `<div class="kv"><span class="k">${label}</span><span class="v mono">${value}</span></div>`;
+}
+// resumo depois de importar a planilha de Patrocínios (ver patrociniosProcessarArquivo)
+function patrociniosImportResultPanel(r){
+  const itens = [
+    r.criados ? `${r.criados} empresa${r.criados>1?'s':''} nova${r.criados>1?'s':''} criada${r.criados>1?'s':''} (com 1 parcela no valor informado, sem data ainda)` : null,
+    r.jaExistiam ? `${r.jaExistiam} empresa${r.jaExistiam>1?'s':''} já existia${r.jaExistiam>1?'m':''} (mantida${r.jaExistiam>1?'s':''} como estava${r.jaExistiam>1?'m':''} — não sobrescrevo parcelamento real)` : null,
+    r.cotasNovas ? `${r.cotasNovas} cota${r.cotasNovas>1?'s':''} nova${r.cotasNovas>1?'s':''} criada${r.cotasNovas>1?'s':''}` : null,
+  ].filter(Boolean);
+  return `<div class="callout" style="margin-bottom:12px; border-color:var(--good); background:var(--good-soft, var(--surface-2)); color:var(--text);">
+    <div style="display:flex; justify-content:space-between; align-items:flex-start; gap:10px;">
+      <div>
+        <strong>✓ Planilha aplicada no cenário Base</strong> (${r.totalLinhas} linha${r.totalLinhas>1?'s':''} lida${r.totalLinhas>1?'s':''})
+        <ul style="margin:6px 0 0; padding-left:18px;">${itens.map(t=>`<li>${esc(t)}</li>`).join('')}</ul>
+      </div>
+      <button class="btn small" data-action="patrociniosFecharResultado" title="Fechar este aviso">✕</button>
+    </div>
+  </div>`;
 }
 function costItemRow(scen, groupKey, idx, item){
   const locked = (PROTECTED_COST_KEYS[groupKey]||[]).includes(item.key);
@@ -5075,29 +5107,29 @@ function patrocinioParcelasAtrasadas(scen){
   });
   return out.sort((a,b)=> b.dias-a.dias);
 }
+// soma das parcelas de UMA empresa que fechou (fechamento): total parcelado, quanto ja foi pago
+// (tem dataPagamento) e quanto falta — extraído pra fora de VIEWS.patrocinios (função global,
+// não depende de nada do closure) pra poder ser reaproveitado no export/import de planilha também.
+function fechamentoParcelaSummary(f){
+  const parcelas = f.parcelas||[];
+  const total = sum(parcelas.map(p=> Number(p.valor)||0));
+  const pago = sum(parcelas.filter(p=>p.dataPagamento).map(p=> Number(p.valor)||0));
+  return {total, pago, pendente: total-pago, n: parcelas.length};
+}
+// agregado de TODAS as empresas que ja fecharam uma cota (ex.: Prata tem Qtd. alvo = 6, ou seja,
+// ate 6 empresas diferentes podem fechar essa mesma cota, cada uma com seu proprio parcelamento)
+function tierFechamentosSummary(t){
+  const fechamentos = t.fechamentos||[];
+  let pago=0, totalParcelado=0;
+  fechamentos.forEach(f=>{ const s=fechamentoParcelaSummary(f); pago+=s.pago; totalParcelado+=s.total; });
+  return {nFechamentos: fechamentos.length, pago, totalParcelado};
+}
 VIEWS.patrocinios = function(){
   const scen = state.ui.scenTab.patrocinios;
   const tiers = state.patrocinios[scen];
   const p = computePatrocinio(scen);
 
   const stageRows = STAGE_LIST.map(s=>`<div class="kv"><span class="k">${s}</span><span class="v"><input id="${mkId('stageProb.'+s)}" type="number" step="1" style="width:70px; display:inline-block;" data-bind="stageProb.${s}" data-kind="pct" value="${Math.round(state.stageProb[s]*1000)/10}"> %</span></div>`).join('');
-
-  // soma das parcelas de UMA empresa que fechou (fechamento): total parcelado, quanto ja foi pago
-  // (tem dataPagamento) e quanto falta
-  function fechamentoParcelaSummary(f){
-    const parcelas = f.parcelas||[];
-    const total = sum(parcelas.map(p=> Number(p.valor)||0));
-    const pago = sum(parcelas.filter(p=>p.dataPagamento).map(p=> Number(p.valor)||0));
-    return {total, pago, pendente: total-pago, n: parcelas.length};
-  }
-  // agregado de TODAS as empresas que ja fecharam uma cota (ex.: Prata tem Qtd. alvo = 6, ou seja,
-  // ate 6 empresas diferentes podem fechar essa mesma cota, cada uma com seu proprio parcelamento)
-  function tierFechamentosSummary(t){
-    const fechamentos = t.fechamentos||[];
-    let pago=0, totalParcelado=0;
-    fechamentos.forEach(f=>{ const s=fechamentoParcelaSummary(f); pago+=s.pago; totalParcelado+=s.total; });
-    return {nFechamentos: fechamentos.length, pago, totalParcelado};
-  }
   const cs = computeCustosSummary();
   const openFech = state.ui.patrocFechamentosOpen || {};
   const openParc = state.ui.patrocParcelasOpen || {};
@@ -5166,8 +5198,19 @@ VIEWS.patrocinios = function(){
     </tbody></table>
   </div>`;
 
+  const imp = state.ui.patrociniosImport || {};
   return `
   <div class="topline"><div><h1>Patrocínios ${infoIcon('Pipeline comercial de cotas de patrocínio. A Probabilidade é editável linha a linha — o Estágio é só uma etiqueta de acompanhamento (não altera o cálculo). Receita ponderada = Valor × Qtd × Probabilidade. Qtd. alvo é quantas empresas podem fechar aquela mesma cota (ex.: Prata com alvo 6 pode ter até 6 empresas diferentes) — clique em "Fechados" pra cadastrar cada empresa com seu nome e suas próprias parcelas. As parcelas (valor + data) de cada empresa alimentam o Fluxo de Caixa automaticamente, no mês certo — com data de pagamento é "Realizado"; só com data prevista é "Previsto". Marque "Permuta?" quando a empresa, em vez de pagar em dinheiro, cobre parte do custo de um item específico (ex.: item custa R$1000, a permuta cobre R$500, sobra R$500 pra pagar em dinheiro) — escolha o item de Custos e o valor coberto em "Cobre custo de"; o Saldo desse item em Custos já desconta esse valor automaticamente.')}</h1><div class="desc">Pipeline comercial por cenário. A probabilidade de fechamento é editável cota a cota.</div></div></div>
+
+  <div style="display:flex; gap:8px; margin-bottom:12px; flex-wrap:wrap;">
+    <button class="btn small" data-action="imprimirPatrocinios" title="Abre a impressão/PDF com todas as cotas e empresas, sempre expandido">🖨️ Exportar PDF</button>
+    <button class="btn small" data-action="exportarPatrociniosExcel:${scen}" title="Baixa uma planilha .xlsx com cota, empresa, valor e permuta de cada empresa fechada">📊 Exportar Excel</button>
+    <button class="btn small" data-action="patrociniosEscolherArquivo" ${imp.parsing?'disabled':''} title="Envie uma planilha .xlsx (mesmo modelo do Exportar Excel) — só cria empresa nova, nunca sobrescreve uma que já existe">${imp.parsing ? 'Lendo planilha…' : '📥 Importar planilha (cria as que faltam)'}</button>
+    <input type="file" id="patrociniosFileInput" accept=".xlsx,.xls" style="display:none;">
+  </div>
+  ${imp.erro ? `<div class="callout" style="margin-bottom:12px; border-color:var(--bad); background:var(--bad-soft); color:var(--bad);">${esc(imp.erro)}</div>` : ''}
+  ${imp.resultado ? patrociniosImportResultPanel(imp.resultado) : ''}
+  ${patrociniosPrintArea(scen)}
 
   ${alertaAtrasados}
 
@@ -5204,6 +5247,134 @@ function permutaResumoKpi(cs){
   const detalhe = cobertos.map(r=> `↳ ${esc(r.subcategoria)}: ${esc(fmtCur(r.coberturaPermuta))}`).join('<br>');
   return `<div class="kpi saldo-kpi-clickable" data-action="abrirLupaNumero:patrocinio_permuta" title="Clique para ver de onde vem este número"><div class="lbl">Custo coberto por permuta 🔎${infoIcon('Itens de Custos cobertos:<br>'+detalhe)}</div><div class="kpi-value" style="color:var(--accent-strong);">${fmtCur(total)}</div><div class="hint" style="margin-top:4px;">${cobertos.length} item${cobertos.length>1?'s':''} de Custos — veja a aba Custos</div></div>`;
 }
+// área própria pra impressão de Patrocínios — ao contrário da tela normal, aqui TODAS as empresas
+// de TODAS as cotas aparecem sempre abertas, direto, sem depender do que está expandido/recolhido
+// na tela (ver toggleFechamentos) — senão o PDF sairia só com os totais por cota, sem as empresas.
+function patrociniosPrintArea(scen){
+  const tiers = state.patrocinios[scen]||[];
+  const cards = tiers.map(t=>{
+    const fs = tierFechamentosSummary(t);
+    const rows = (t.fechamentos||[]).map(f=>{
+      const fsum = fechamentoParcelaSummary(f);
+      const p = f.permuta||{ativo:false};
+      return `<tr><td>${esc(f.empresa||'(sem nome)')}</td><td class="num mono">${fmtCur2(fsum.pago)}</td><td class="num mono">${fmtCur2(fsum.pendente)}</td><td>${p.ativo?'Sim':'—'}</td></tr>`;
+    }).join('');
+    return `<div class="card" style="padding:14px 16px; margin-bottom:12px;">
+      <div style="display:flex; justify-content:space-between; font-weight:700;"><span>${esc(t.cota)} <span class="hint" style="font-weight:400;">(meta: ${t.qtd} — ${fs.nFechamentos} fechado${fs.nFechamentos!==1?'s':''})</span></span><span class="mono">${fmtCur2(fs.totalParcelado)}</span></div>
+      ${rows ? `<table style="width:100%; margin-top:8px;"><thead><tr><th>Empresa</th><th class="num">Pago</th><th class="num">Pendente</th><th>Permuta?</th></tr></thead><tbody>${rows}</tbody></table>` : `<div class="hint" style="margin-top:6px;">Nenhuma empresa fechou essa cota ainda.</div>`}
+    </div>`;
+  }).join('');
+  const header = `<div class="print-only-header"><h2 style="margin:0 0 4px;">Patrocínios — ${esc(SCEN_LABEL[scen])}</h2><div class="hint">Gerado em ${esc(new Date().toLocaleString('pt-BR'))}</div></div>`;
+  return `<div class="print-patrocinios-area" id="patrociniosPrintArea">${header}${cards}</div>`;
+}
+// Exportar Excel de Patrocínios — 1 linha por empresa que já fechou (Cota | Empresa | Valor
+// parcelado | Permuta?), com subtotal por cota e total geral no fim. Mesmo formato que
+// patrociniosProcessarArquivo (abaixo) sabe reimportar.
+ACTIONS.exportarPatrociniosExcel = async (scen)=>{
+  const XLSX = await ensureXlsxLib();
+  const aoa = [['Cota','Empresa','Valor','Permuta']];
+  let grandTotal = 0;
+  (state.patrocinios[scen]||[]).forEach(t=>{
+    let subtotal = 0;
+    (t.fechamentos||[]).forEach(f=>{
+      const fsum = fechamentoParcelaSummary(f);
+      aoa.push([t.cota, f.empresa||'(sem nome)', fsum.total, (f.permuta&&f.permuta.ativo)?'Sim':'Não']);
+      subtotal += fsum.total;
+    });
+    if((t.fechamentos||[]).length){
+      aoa.push(['', '', `Total ${t.cota}`, subtotal]);
+      grandTotal += subtotal;
+    }
+  });
+  aoa.push(['', '', 'TOTAL GERAL (empresas fechadas)', grandTotal]);
+  const ws = XLSX.utils.aoa_to_sheet(aoa);
+  ws['!cols'] = [{wch:18},{wch:34},{wch:16},{wch:10}];
+  const wb = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(wb, ws, 'Patrocínios');
+  XLSX.writeFile(wb, `patrocinios-${SCEN_LABEL[scen]}-${todayISO()}.xlsx`);
+};
+// Importar planilha de Patrocínios (mesmo formato do Exportar Excel: Cota | Empresa | Valor |
+// Permuta) — SÓ CRIA empresa que ainda não existe (por nome, dentro da cota certa), com 1 parcela
+// no valor informado (sem data ainda). Empresa que já existe NUNCA é sobrescrita — o parcelamento
+// real já lançado (datas, pagamentos parciais) fica intocado; é por isso que não "atualiza" como
+// o import de Custos por categoria faz. Cota que não existe ainda é criada (igual + Adicionar
+// cota), sempre no cenário Base.
+async function patrociniosProcessarArquivo(file){
+  if(!state.ui.patrociniosImport) state.ui.patrociniosImport = {};
+  const imp = state.ui.patrociniosImport;
+  imp.parsing = true; imp.erro = null; imp.resultado = null;
+  render();
+  try{
+    const XLSX = await ensureXlsxLib();
+    const buf = await file.arrayBuffer();
+    const wb = XLSX.read(buf, {type:'array'});
+    const sheetName = wb.SheetNames.find(n=> custoCategoriaNormTexto(n).includes('patrocin')) || wb.SheetNames[0];
+    const sheet = wb.Sheets[sheetName];
+    const linhasCru = XLSX.utils.sheet_to_json(sheet, {header:1, raw:false, defval:''});
+    const headerIdx = linhasCru.findIndex(r=> r.some(c=>custoCategoriaNormTexto(c)==='cota') && r.some(c=>custoCategoriaNormTexto(c)==='empresa'));
+    if(headerIdx<0){
+      imp.erro = 'Não encontrei as colunas "Cota" e "Empresa" — confira se a planilha segue o modelo exportado por "📊 Exportar Excel".';
+      return;
+    }
+    const header = linhasCru[headerIdx].map(custoCategoriaNormTexto);
+    const idx = {cota: header.indexOf('cota'), empresa: header.indexOf('empresa'), valor: header.indexOf('valor'), permuta: header.indexOf('permuta')};
+    const linhas = linhasCru.slice(headerIdx+1).filter(r=> r.some(c=>String(c==null?'':c).trim()!==''));
+
+    let criados=0, jaExistiam=0, cotasNovas=0;
+    const base = state.patrocinios.base;
+    linhas.forEach(r=>{
+      const cotaRaw = String(r[idx.cota]||'').trim();
+      const empresaRaw = String(r[idx.empresa]||'').trim();
+      if(!cotaRaw || !empresaRaw) return;
+      // linha de subtotal/total (ver exportarPatrociniosExcel) não tem empresa de verdade — essas
+      // linhas vêm com Cota vazia (já filtradas acima) ou com "Total ..." na própria coluna Cota;
+      // nenhuma combinação real teria um nome de cota começando assim, então é seguro ignorar
+      if(custoCategoriaNormTexto(cotaRaw).startsWith('total ') || custoCategoriaNormTexto(empresaRaw).startsWith('total')) return;
+      const cotaNorm = custoCategoriaNormTexto(cotaRaw);
+      let tier = base.find(t=> custoCategoriaNormTexto(t.cota)===cotaNorm);
+      if(!tier){
+        tier = {id:uid(), cota:cotaRaw, valorUnit:0, qtd:1, estagio:'Prospecção', prob:state.stageProb['Prospecção']||0.15, contrapartida:'', perfil:'', fechamentos:[]};
+        base.push(tier);
+        cotasNovas++;
+      }
+      if(!tier.fechamentos) tier.fechamentos=[];
+      const empresaNorm = custoCategoriaNormTexto(empresaRaw);
+      const jaTem = tier.fechamentos.some(f=> custoCategoriaNormTexto(f.empresa||'')===empresaNorm);
+      if(jaTem){ jaExistiam++; return; }
+      const valor = planilhaParseNumero(r[idx.valor]);
+      const ehPermuta = idx.permuta>=0 && /^(sim|s|true|1)$/.test(custoCategoriaNormTexto(r[idx.permuta]));
+      tier.fechamentos.push({
+        id:uid(), empresa:empresaRaw,
+        parcelas: valor ? [{valor, dataPrevista:'', dataPagamento:''}] : [],
+        permuta: ehPermuta ? {ativo:true, custoId:'', valor} : {ativo:false, custoId:'', valor:0},
+      });
+      criados++;
+    });
+
+    imp.resultado = {criados, jaExistiam, cotasNovas, totalLinhas: linhas.length};
+    saveState();
+  } catch(err){
+    imp.erro = 'Erro ao ler a planilha: ' + (err && err.message ? err.message : String(err));
+  } finally {
+    imp.parsing = false;
+    render();
+  }
+}
+ACTIONS.patrociniosEscolherArquivo = ()=>{
+  if(READONLY) return;
+  const input = document.getElementById('patrociniosFileInput');
+  if(!input) return;
+  input.value = '';
+  input.onchange = ()=>{
+    const file = input.files && input.files[0];
+    if(file) patrociniosProcessarArquivo(file);
+  };
+  input.click();
+};
+ACTIONS.patrociniosFecharResultado = ()=>{
+  if(state.ui.patrociniosImport) state.ui.patrociniosImport.resultado = null;
+  render();
+};
 ACTIONS.addTier = (scen)=>{ state.patrocinios[scen].push({id:uid(), cota:'Nova cota', valorUnit:5000, qtd:1, estagio:'Prospecção', prob:state.stageProb['Prospecção']||0.15, contrapartida:'', perfil:'', fechamentos:[]}); saveState(); render(); };
 ACTIONS.rmTier = (scen,i)=>{ state.patrocinios[scen].splice(Number(i),1); saveState(); render(); };
 ACTIONS.toggleFechamentos = (tierId)=>{
