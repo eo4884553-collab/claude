@@ -326,6 +326,18 @@ button.mesa-btn.selected{outline:3px solid var(--accent); outline-offset:2px;}
   body.printing-patrocinios .print-patrocinios-area .print-only-header{display:block!important;}
   body.printing-patrocinios .tablewrap{overflow:visible!important; max-height:none!important;}
 }
+/* mesma ideia, pra "Custos — registro PMO" — ver ACTIONS.imprimirCustos; aqui a tabela já é a
+   mesma que aparece normal na tela (não precisa de área própria como Patrocínios), então só
+   esconde o resto da página + os controles de edição que não fazem sentido numa folha impressa. */
+@media print{
+  body.printing-custos #sidebar, body.printing-custos .mobile-topbar, body.printing-custos #mobileBackdrop{display:none!important;}
+  body.printing-custos #view > *:not(.print-custos-area){display:none!important;}
+  body.printing-custos .print-custos-area{display:block!important;}
+  body.printing-custos .print-custos-area .print-only-header{display:block!important;}
+  body.printing-custos .tablewrap{overflow:visible!important; max-height:none!important;}
+  body.printing-custos .print-custos-area input[type="checkbox"], body.printing-custos .print-custos-area .rm, body.printing-custos .print-custos-area button{display:none!important;}
+  body.printing-custos .print-custos-area input{border:none!important; background:transparent!important; color:#000!important;}
+}
 .lb-row-click{cursor:pointer;}
 .lb-row-click:hover td{background:var(--accent-soft);}
 .saldo-kpi-clickable{cursor:pointer;}
@@ -2341,17 +2353,26 @@ function custosDatedAmounts(fcKey, custosRows, kind){
 // kind: ver comentário de custosDatedAmounts acima — aqui "real" = parcela com data de pagamento,
 // "previsto" = parcela com data prevista mas AINDA sem pagamento (o patrocinador pode fechar e não
 // pagar, então essa parte não entra no caixa real até ter data de pagamento de verdade).
+// Empresa marcada "Permuta?" NUNCA entra aqui, nem real nem previsto: ela cobre o custo de um item
+// específico (ver permutaCell/coberturaPermuta em Custos), mas nenhum dinheiro de verdade troca de
+// mão — contar a parcela dela aqui infla o Fluxo de Caixa/Orçamento x Real com uma "entrada" que
+// nunca vira caixa de verdade (o mesmo valor já conta igual em "Patrocínio contratado"/pipeline,
+// ver computePatrocinio, que soma TODAS as parcelas — contratado inclui permuta de propósito, já
+// que é o valor de patrocínio fechado, dinheiro ou em espécie; só o lado de CAIXA exclui).
 function patrocinioDatedAmounts(scen, kind){
   const out = [];
-  (state.patrocinios[scen]||[]).forEach(t=> (t.fechamentos||[]).forEach(f=> (f.parcelas||[]).forEach(p=>{
-    const valor = Number(p.valor)||0;
-    if(!valor) return;
-    const isReal = !!p.dataPagamento;
-    if(kind==='real' && !isReal) return;
-    if(kind==='previsto' && isReal) return;
-    const mes = monthIndexForDate(p.dataPagamento || p.dataPrevista);
-    if(mes!=null) out.push({mes, valor});
-  })));
+  (state.patrocinios[scen]||[]).forEach(t=> (t.fechamentos||[]).forEach(f=>{
+    if(f.permuta && f.permuta.ativo) return;
+    (f.parcelas||[]).forEach(p=>{
+      const valor = Number(p.valor)||0;
+      if(!valor) return;
+      const isReal = !!p.dataPagamento;
+      if(kind==='real' && !isReal) return;
+      if(kind==='previsto' && isReal) return;
+      const mes = monthIndexForDate(p.dataPagamento || p.dataPrevista);
+      if(mes!=null) out.push({mes, valor});
+    });
+  }));
   return out;
 }
 // idem para as parcelas de ativações (aba Vendas) — cada parcela com data (paga ou prevista) cai
@@ -3376,6 +3397,13 @@ if(typeof window!=='undefined'){
 ACTIONS.imprimirPatrocinios = ()=>{ document.body.classList.add('printing-patrocinios'); window.print(); };
 if(typeof window!=='undefined'){
   window.addEventListener('afterprint', ()=> document.body.classList.remove('printing-patrocinios'));
+}
+// mesma ideia, pra "Custos — registro PMO" (ver @media print "printing-custos" acima) — aqui a
+// tabela que aparece na tela já mostra tudo (sem toggle de expandir/recolher), então é só isolar
+// ela mesma, sem precisar montar uma área de impressão própria como em Patrocínios.
+ACTIONS.imprimirCustos = ()=>{ document.body.classList.add('printing-custos'); window.print(); };
+if(typeof window!=='undefined'){
+  window.addEventListener('afterprint', ()=> document.body.classList.remove('printing-custos'));
 }
 // move a lupa aberta (se tiver uma) pra virar filha direta de <body> antes de imprimir — e devolve
 // pro lugar de origem depois (ver nota grande no @media print acima, sobre por que isso é
@@ -5293,6 +5321,26 @@ ACTIONS.exportarPatrociniosExcel = async (scen)=>{
   XLSX.utils.book_append_sheet(wb, ws, 'Patrocínios');
   XLSX.writeFile(wb, `patrocinios-${SCEN_LABEL[scen]}-${todayISO()}.xlsx`);
 };
+// Exportar Excel de "Custos — registro PMO" — 1 linha por item, na mesma ordem de categoria já
+// usada na tela (ver VIEWS.custos). Sem linha de subtotal/total (diferente de Custo por categoria
+// e Patrocínios): essa tela já tem um import genérico próprio (📥 Importar planilha, que não sabe
+// ignorar linha de "Total ..."), então uma linha de subtotal reimportada acabaria virando um item
+// fantasma — mais seguro manter só dado real, linha a linha.
+ACTIONS.exportarCustosExcel = async ()=>{
+  const XLSX = await ensureXlsxLib();
+  const cs = computeCustosSummary();
+  const aoa = [['Grupo','Subcategoria','Tipo','Fornecedor','Qtd. comprada','Orçamento inicial','Orçamento aprovado','Valor contratado','Valor pago','Origem do pagamento','Saldo','Status','Responsável','Data prevista','Data de pagamento']];
+  const groupOrder = []; const byGroup = new Map();
+  cs.rows.forEach(r=>{ if(!byGroup.has(r.grupo)){ byGroup.set(r.grupo, []); groupOrder.push(r.grupo); } byGroup.get(r.grupo).push(r); });
+  groupOrder.forEach(grupo=> byGroup.get(grupo).forEach(r=>{
+    aoa.push([grupo, r.subcategoria, 'Custo', r.fornecedor||'', r.qtdComprada||'', r.orcInicial, Math.round(r.orcAprovado), r.contratado, r.pago, ORIGEM_PAGAMENTO_LABEL[r.origemPagamento||'dominio'], r.saldo, r.status, r.responsavel||'', r.dataPrevista||'', r.dataPagamento||'']);
+  }));
+  const ws = XLSX.utils.aoa_to_sheet(aoa);
+  ws['!cols'] = [{wch:20},{wch:30},{wch:9},{wch:22},{wch:12},{wch:14},{wch:14},{wch:14},{wch:14},{wch:16},{wch:14},{wch:14},{wch:18},{wch:13},{wch:16}];
+  const wb = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(wb, ws, 'Custos');
+  XLSX.writeFile(wb, `custos-${todayISO()}.xlsx`);
+};
 // Importar planilha de Patrocínios (mesmo formato do Exportar Excel: Cota | Empresa | Valor |
 // Permuta) — SÓ CRIA empresa que ainda não existe (por nome, dentro da cota certa), com 1 parcela
 // no valor informado (sem data ainda). Empresa que já existe NUNCA é sobrescrita — o parcelamento
@@ -5572,7 +5620,8 @@ VIEWS.custos = function(){
   </div>`;
 
   return `
-  <div class="topline"><div><h1>Custos — registro PMO${infoIcon('Controle de execução orçamentária do cenário Base: para cada item de custo, acompanhe fornecedor, quanto foi contratado, quanto já foi pago e o status. BAC/AC/EAC/VAC são os indicadores de Earned Value (Project Controls) calculados automaticamente.')}</h1><div class="desc">Cada linha puxa o orçamento inicial do cenário Base. Acompanhe contratação e pagamento por fornecedor (Project Controls / Earned Value adaptado).</div></div></div>
+  <div class="topline"><div><h1>Custos — registro PMO${infoIcon('Controle de execução orçamentária do cenário Base: para cada item de custo, acompanhe fornecedor, quanto foi contratado, quanto já foi pago e o status. BAC/AC/EAC/VAC são os indicadores de Earned Value (Project Controls) calculados automaticamente.')}</h1><div class="desc">Cada linha puxa o orçamento inicial do cenário Base. Acompanhe contratação e pagamento por fornecedor (Project Controls / Earned Value adaptado).</div></div>
+  <div style="display:flex; gap:8px;"><button class="btn small" data-action="imprimirCustos" title="Gera um PDF (ou impressão) com a tabela de custos completa">🖨️ Exportar PDF</button><button class="btn small" data-action="exportarCustosExcel" title="Baixa a tabela de custos completa em Excel">📊 Exportar Excel</button></div></div>
 
   ${alertaAtrasados}
 
@@ -5605,7 +5654,8 @@ VIEWS.custos = function(){
     ${(state.ui.importPlanilha&&state.ui.importPlanilha.aberto) ? renderImportPlanilhaPanel(cs) : ''}
   </div>
 
-  <div class="tablewrap">
+  <div class="tablewrap print-custos-area">
+    <div class="print-only-header"><h2 style="margin:0 0 4px;">Custos — registro PMO</h2><div class="hint">Gerado em ${esc(new Date().toLocaleString('pt-BR'))}</div></div>
     <table>
       <thead><tr><th><input type="checkbox" data-action="toggleCustoSelectAll" ${allSelected?'checked':''} title="Selecionar/limpar todos"></th><th>Subcategoria</th><th class="num">Qtd. comprada</th><th>Custos vinculados</th><th>Fornecedor</th><th class="num">Orç. inicial</th><th class="num">Orç. aprovado</th><th class="num">Contratado</th><th class="num">Pago</th><th>Origem do pagamento</th><th class="num">Saldo</th><th>Status</th><th>Responsável</th><th>Data prevista</th><th>Data de pagamento</th><th>Vencimento</th><th>Comprovante</th></tr></thead>
       <tbody>${rows}</tbody>

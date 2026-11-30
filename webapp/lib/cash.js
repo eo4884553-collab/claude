@@ -85,9 +85,13 @@ export async function fetchSharedCashHistory() {
     // patrocínio é pipeline por cenário, mas uma parcela já paga é dinheiro de verdade — lida
     // sempre do cenário "base", em qualquer dos 3 domínios. "tipo" marca a origem (patrocínio x
     // ingressos/mesas/contribuições) — é o que fetchSharedCashBalance usa pra separar os 2 cards
-    // do Dashboard/Fluxo de Caixa sem duplicar a lógica de leitura dos dados
+    // do Dashboard/Fluxo de Caixa sem duplicar a lógica de leitura dos dados.
+    // Empresa marcada "Permuta?" nunca entra no saldo de caixa: ela cobre o custo de um item
+    // específico (ver coberturaPermuta, no app embutido), mas nenhum dinheiro de verdade troca de
+    // mão — contar a parcela dela aqui infla o saldo real com uma "entrada" que nunca veio.
     (d.patrocinios?.base || []).forEach((t) => {
       (t.fechamentos || []).forEach((f) => {
+        if (f.permuta?.ativo) return;
         (f.parcelas || []).forEach((p) => {
           const valor = Number(p.valor) || 0;
           if (!valor || !p.dataPagamento) return;
@@ -179,6 +183,7 @@ export async function fetchSharedCashForecast() {
     });
     (d.patrocinios?.base || []).forEach((t) => {
       (t.fechamentos || []).forEach((f) => {
+        if (f.permuta?.ativo) return; // permuta nunca vira caixa — não projeta como "a receber"
         (f.parcelas || []).forEach((p) => {
           if (p.dataPagamento || !p.dataPrevista) return;
           const valor = Number(p.valor) || 0;
