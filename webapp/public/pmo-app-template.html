@@ -5178,6 +5178,15 @@ function fechamentoParcelaSummary(f){
   const pago = sum(parcelas.filter(p=>p.dataPagamento).map(p=> Number(p.valor)||0));
   return {total, pago, pendente: total-pago, n: parcelas.length};
 }
+// datas (previsão e pagamento) de TODAS as parcelas de um fechamento, sem duplicar — um fechamento
+// pode ter mais de uma parcela (ex.: patrocínio pago em 2x), então cada campo pode vir com mais de
+// uma data; usado pra Export PDF/Excel de Patrocínios trazer a mesma informação de datas que já
+// existe no export de Custos.
+function fechamentoDatasResumo(f){
+  const parcelas = f.parcelas||[];
+  const uniqSorted = arr => [...new Set(arr.filter(Boolean))].sort();
+  return {previstas: uniqSorted(parcelas.map(p=>p.dataPrevista)), pagas: uniqSorted(parcelas.map(p=>p.dataPagamento))};
+}
 // agregado de TODAS as empresas que ja fecharam uma cota (ex.: Prata tem Qtd. alvo = 6, ou seja,
 // ate 6 empresas diferentes podem fechar essa mesma cota, cada uma com seu proprio parcelamento)
 function tierFechamentosSummary(t){
@@ -5337,12 +5346,13 @@ function patrociniosPrintArea(scen){
     const fs = tierFechamentosSummary(t);
     const rows = (t.fechamentos||[]).map(f=>{
       const fsum = fechamentoParcelaSummary(f);
+      const datas = fechamentoDatasResumo(f);
       const p = f.permuta||{ativo:false};
-      return `<tr><td>${esc(f.empresa||'(sem nome)')}</td><td class="num mono">${fmtCur2(fsum.pago)}</td><td class="num mono">${fmtCur2(fsum.pendente)}</td><td>${p.ativo?'Sim':'—'}</td></tr>`;
+      return `<tr><td>${esc(f.empresa||'(sem nome)')}</td><td class="num mono">${fmtCur2(fsum.pago)}</td><td class="num mono">${fmtCur2(fsum.pendente)}</td><td>${datas.previstas.map(fmtDataBR).join(', ')||'—'}</td><td>${datas.pagas.map(fmtDataBR).join(', ')||'—'}</td><td>${p.ativo?'Sim':'—'}</td></tr>`;
     }).join('');
     return `<div class="card" style="padding:14px 16px; margin-bottom:12px;">
       <div style="display:flex; justify-content:space-between; font-weight:700;"><span>${esc(t.cota)} <span class="hint" style="font-weight:400;">(meta: ${t.qtd} — ${fs.nFechamentos} fechado${fs.nFechamentos!==1?'s':''})</span></span><span class="mono">${fmtCur2(fs.totalParcelado)}</span></div>
-      ${rows ? `<table style="width:100%; margin-top:8px;"><thead><tr><th>Empresa</th><th class="num">Pago</th><th class="num">Pendente</th><th>Permuta?</th></tr></thead><tbody>${rows}</tbody></table>` : `<div class="hint" style="margin-top:6px;">Nenhuma empresa fechou essa cota ainda.</div>`}
+      ${rows ? `<table style="width:100%; margin-top:8px;"><thead><tr><th>Empresa</th><th class="num">Pago</th><th class="num">Pendente</th><th>Previsão de pagamento</th><th>Data de pagamento</th><th>Permuta?</th></tr></thead><tbody>${rows}</tbody></table>` : `<div class="hint" style="margin-top:6px;">Nenhuma empresa fechou essa cota ainda.</div>`}
     </div>`;
   }).join('');
   const header = `<div class="print-only-header"><h2 style="margin:0 0 4px;">Patrocínios — ${esc(SCEN_LABEL[scen])}</h2><div class="hint">Gerado em ${esc(new Date().toLocaleString('pt-BR'))}</div></div>`;
@@ -5353,23 +5363,24 @@ function patrociniosPrintArea(scen){
 // patrociniosProcessarArquivo (abaixo) sabe reimportar.
 ACTIONS.exportarPatrociniosExcel = async (scen)=>{
   const XLSX = await ensureXlsxLib();
-  const aoa = [['Cota','Empresa','Valor','Permuta']];
+  const aoa = [['Cota','Empresa','Valor','Previsão de pagamento','Data de pagamento','Permuta']];
   let grandTotal = 0;
   (state.patrocinios[scen]||[]).forEach(t=>{
     let subtotal = 0;
     (t.fechamentos||[]).forEach(f=>{
       const fsum = fechamentoParcelaSummary(f);
-      aoa.push([t.cota, f.empresa||'(sem nome)', fsum.total, (f.permuta&&f.permuta.ativo)?'Sim':'Não']);
+      const datas = fechamentoDatasResumo(f);
+      aoa.push([t.cota, f.empresa||'(sem nome)', fsum.total, datas.previstas.join(', '), datas.pagas.join(', '), (f.permuta&&f.permuta.ativo)?'Sim':'Não']);
       subtotal += fsum.total;
     });
     if((t.fechamentos||[]).length){
-      aoa.push(['', '', `Total ${t.cota}`, subtotal]);
+      aoa.push(['', `Total ${t.cota}`, subtotal, '', '', '']);
       grandTotal += subtotal;
     }
   });
-  aoa.push(['', '', 'TOTAL GERAL (empresas fechadas)', grandTotal]);
+  aoa.push(['', 'TOTAL GERAL (empresas fechadas)', grandTotal, '', '', '']);
   const ws = XLSX.utils.aoa_to_sheet(aoa);
-  ws['!cols'] = [{wch:18},{wch:34},{wch:16},{wch:10}];
+  ws['!cols'] = [{wch:18},{wch:34},{wch:16},{wch:18},{wch:16},{wch:10}];
   const wb = XLSX.utils.book_new();
   XLSX.utils.book_append_sheet(wb, ws, 'Patrocínios');
   XLSX.writeFile(wb, `patrocinios-${SCEN_LABEL[scen]}-${todayISO()}.xlsx`);
