@@ -3749,6 +3749,8 @@ function lupaNumeroConteudo(key){
   const gerador = LUPA_GERADORES[key];
   return gerador ? gerador() : {titulo:'(sem detalhe cadastrado)', linhas:[], totalLabel:'Total', totalDisplay:'—'};
 }
+// "dd/mm/aaaa" a partir de uma data ISO ("aaaa-mm-dd") — ou traço se ainda não tiver data
+function fmtDataBR(iso){ return iso ? iso.split('-').reverse().join('/') : '—'; }
 function lupaNumeroLightbox(){
   const key = state.ui.lupaNumero;
   if(!key) return '';
@@ -3756,10 +3758,30 @@ function lupaNumeroLightbox(){
   // a maioria das lupas é de dinheiro, mas algumas (contagem de ingressos, %) precisam de outro
   // formato nas linhas — "fmt" deixa o gerador escolher, sem precisar reformatar na mão em cada um
   const fmtRow = d.fmt==='int' ? fmtInt : d.fmt==='pct' ? (v=>fmtPct(v)) : fmtCur2;
-  const rows = (d.linhas||[]).map(([label,valor,nota])=>`<tr>
-      <td>${esc(label)}${nota ? ` <span class="hint">— ${esc(nota)}</span>` : ''}</td>
-      <td class="num mono">${fmtRow(valor)}</td>
-    </tr>`).join('') || `<tr><td colspan="2" class="hint">Nenhum valor lançado ainda.</td></tr>`;
+  // "Patrocínio em permuta" (Dashboard) tem colunas próprias (cota, datas, custo coberto) — não
+  // cabe na tabela genérica "Origem/Valor" das outras lupas, então monta a tabela dela à parte.
+  const tabela = key==='dashboard_permutas' ? (()=>{
+    const linhas = permutaListaFor('base');
+    const corpo = linhas.map(l=>`<tr>
+        <td>${esc(l.empresa)}</td>
+        <td>${esc(l.cota)}</td>
+        <td class="num mono">${fmtCur2(l.valor)}</td>
+        <td>${fmtDataBR(l.dataPrevista)}</td>
+        <td>${fmtDataBR(l.dataPagamento)}</td>
+        <td>${l.custoLabel ? esc(l.custoLabel) : '<span class="hint">⚠ ainda sem custo vinculado</span>'}</td>
+      </tr>`).join('') || `<tr><td colspan="6" class="hint">Nenhuma permuta lançada ainda.</td></tr>`;
+    return `<thead><tr><th>Empresa</th><th>Cota</th><th class="num">Valor</th><th>Previsão de pagamento</th><th>Data de pagamento</th><th>Custo coberto</th></tr></thead>
+      <tbody>${corpo}</tbody>
+      <tfoot><tr><td colspan="2">${esc(d.totalLabel||'Total')}</td><td class="num mono" style="font-weight:700;">${esc(d.totalDisplay!=null ? d.totalDisplay : '')}</td><td colspan="3"></td></tr></tfoot>`;
+  })() : (()=>{
+    const rows = (d.linhas||[]).map(([label,valor,nota])=>`<tr>
+        <td>${esc(label)}${nota ? ` <span class="hint">— ${esc(nota)}</span>` : ''}</td>
+        <td class="num mono">${fmtRow(valor)}</td>
+      </tr>`).join('') || `<tr><td colspan="2" class="hint">Nenhum valor lançado ainda.</td></tr>`;
+    return `<thead><tr><th>Origem</th><th class="num">Valor</th></tr></thead>
+      <tbody>${rows}</tbody>
+      <tfoot><tr><td>${esc(d.totalLabel||'Total')}</td><td class="num mono" style="font-weight:700;">${esc(d.totalDisplay!=null ? d.totalDisplay : '')}</td></tr></tfoot>`;
+  })();
   // só a lupa "Patrocínio em permuta" (Dashboard) ganha botão próprio de Excel — as outras lupas já
   // se contentam com "Imprimir" (vira PDF pelo diálogo do navegador); ver ACTIONS.exportarPermutasExcel.
   const excelBtn = key==='dashboard_permutas' ? `<button class="btn small guest-ok" data-action="exportarPermutasExcel" title="Baixa esta lista em Excel">📊 Exportar Excel</button>` : '';
@@ -3772,11 +3794,7 @@ function lupaNumeroLightbox(){
       <button class="btn small lb-close guest-ok" data-action="fecharLupaNumero">Fechar ✕</button>
     </div>
     <div class="lb-viewport" onclick="event.stopPropagation();">
-      <div class="tablewrap"><table>
-        <thead><tr><th>Origem</th><th class="num">Valor</th></tr></thead>
-        <tbody>${rows}</tbody>
-        <tfoot><tr><td>${esc(d.totalLabel||'Total')}</td><td class="num mono" style="font-weight:700;">${esc(d.totalDisplay!=null ? d.totalDisplay : '')}</td></tr></tfoot>
-      </table></div>
+      <div class="tablewrap"><table>${tabela}</table></div>
     </div>
   </div>`;
 }
@@ -5178,7 +5196,12 @@ function permutaListaFor(scen){
   (state.patrocinios[scen]||[]).forEach(t=> (t.fechamentos||[]).forEach(f=>{
     if(!(f.permuta && f.permuta.ativo)) return;
     const custo = f.permuta.custoId ? state.custos.find(c=>c.id===f.permuta.custoId) : null;
-    linhas.push({cota: t.cota, empresa: f.empresa||'(sem nome)', valor: Number(f.permuta.valor)||0, custoLabel: custo ? custo.subcategoria : null});
+    // data prevista/pagamento vêm da(s) parcela(s) do fechamento — mesmo campo usado em
+    // patrocinioDatedAmounts pra "quando" a permuta aconteceu, mesmo não sendo caixa de verdade
+    const parcelas = f.parcelas||[];
+    const dataPrevista = parcelas.map(p=>p.dataPrevista).filter(Boolean).sort().pop() || '';
+    const dataPagamento = parcelas.map(p=>p.dataPagamento).filter(Boolean).sort().pop() || '';
+    linhas.push({cota: t.cota, empresa: f.empresa||'(sem nome)', valor: Number(f.permuta.valor)||0, custoLabel: custo ? custo.subcategoria : null, dataPrevista, dataPagamento});
   }));
   return linhas;
 }
@@ -5376,11 +5399,11 @@ ACTIONS.exportarCustosExcel = async ()=>{
 ACTIONS.exportarPermutasExcel = async ()=>{
   const XLSX = await ensureXlsxLib();
   const linhas = permutaListaFor('base');
-  const aoa = [['Empresa','Cota','Valor','Custo coberto']];
-  linhas.forEach(l=> aoa.push([l.empresa, l.cota, l.valor, l.custoLabel || '⚠ ainda sem custo vinculado']));
-  aoa.push(['', '', 'TOTAL EM PERMUTA', sum(linhas.map(l=>l.valor))]);
+  const aoa = [['Empresa','Cota','Valor','Previsão de pagamento','Data de pagamento','Custo coberto']];
+  linhas.forEach(l=> aoa.push([l.empresa, l.cota, l.valor, l.dataPrevista||'', l.dataPagamento||'', l.custoLabel || '⚠ ainda sem custo vinculado']));
+  aoa.push(['', '', 'TOTAL EM PERMUTA', sum(linhas.map(l=>l.valor)), '', '']);
   const ws = XLSX.utils.aoa_to_sheet(aoa);
-  ws['!cols'] = [{wch:28},{wch:18},{wch:16},{wch:30}];
+  ws['!cols'] = [{wch:28},{wch:18},{wch:16},{wch:18},{wch:16},{wch:30}];
   const wb = XLSX.utils.book_new();
   XLSX.utils.book_append_sheet(wb, ws, 'Permutas');
   XLSX.writeFile(wb, `patrocinios-permuta-${todayISO()}.xlsx`);
