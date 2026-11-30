@@ -3383,8 +3383,8 @@ function piquinzadaFiltrarLupa(input){
 }
 // botão de imprimir reutilizável em qualquer lupa — ver ACTIONS.imprimirLupa e o @media print
 // (classe .printing-lightbox no body) que isola só o conteúdo da lupa aberta na hora de imprimir
-function lbPrintButton(){
-  return `<button class="btn small guest-ok" data-action="imprimirLupa" title="Imprimir esta tela">🖨️ Imprimir</button>`;
+function lbPrintButton(label){
+  return `<button class="btn small guest-ok" data-action="imprimirLupa" title="Imprimir esta tela">🖨️ ${esc(label||'Imprimir')}</button>`;
 }
 ACTIONS.imprimirLupa = ()=>{ window.print(); };
 // Exportar PDF de "Custos por categoria" (Entradas PMO) — isola só aquele bloco na hora de
@@ -3760,11 +3760,15 @@ function lupaNumeroLightbox(){
       <td>${esc(label)}${nota ? ` <span class="hint">— ${esc(nota)}</span>` : ''}</td>
       <td class="num mono">${fmtRow(valor)}</td>
     </tr>`).join('') || `<tr><td colspan="2" class="hint">Nenhum valor lançado ainda.</td></tr>`;
+  // só a lupa "Patrocínio em permuta" (Dashboard) ganha botão próprio de Excel — as outras lupas já
+  // se contentam com "Imprimir" (vira PDF pelo diálogo do navegador); ver ACTIONS.exportarPermutasExcel.
+  const excelBtn = key==='dashboard_permutas' ? `<button class="btn small guest-ok" data-action="exportarPermutasExcel" title="Baixa esta lista em Excel">📊 Exportar Excel</button>` : '';
   return `
   <div class="saldo-hist-lightbox" data-action="fecharLupaNumero">
     <div class="lb-bar" onclick="event.stopPropagation();">
       <span class="hint" style="font-weight:600; color:var(--text);">🔎 ${esc(d.titulo)}</span>
-      ${lbPrintButton()}
+      ${excelBtn}
+      ${lbPrintButton(key==='dashboard_permutas' ? 'Exportar PDF' : null)}
       <button class="btn small lb-close guest-ok" data-action="fecharLupaNumero">Fechar ✕</button>
     </div>
     <div class="lb-viewport" onclick="event.stopPropagation();">
@@ -5366,6 +5370,20 @@ ACTIONS.exportarCustosExcel = async ()=>{
   const wb = XLSX.utils.book_new();
   XLSX.utils.book_append_sheet(wb, ws, 'Custos');
   XLSX.writeFile(wb, `custos-${todayISO()}.xlsx`);
+};
+// Exportar Excel da lupa "Patrocínio em permuta" (Dashboard) — ver permutaListaFor() e o gerador
+// dashboard_permutas em LUPA_GERADORES. 1 linha por empresa marcada "Permuta?" (cenário Base).
+ACTIONS.exportarPermutasExcel = async ()=>{
+  const XLSX = await ensureXlsxLib();
+  const linhas = permutaListaFor('base');
+  const aoa = [['Empresa','Cota','Valor','Custo coberto']];
+  linhas.forEach(l=> aoa.push([l.empresa, l.cota, l.valor, l.custoLabel || '⚠ ainda sem custo vinculado']));
+  aoa.push(['', '', 'TOTAL EM PERMUTA', sum(linhas.map(l=>l.valor))]);
+  const ws = XLSX.utils.aoa_to_sheet(aoa);
+  ws['!cols'] = [{wch:28},{wch:18},{wch:16},{wch:30}];
+  const wb = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(wb, ws, 'Permutas');
+  XLSX.writeFile(wb, `patrocinios-permuta-${todayISO()}.xlsx`);
 };
 // Importar planilha de Patrocínios (mesmo formato do Exportar Excel: Cota | Empresa | Valor |
 // Permuta) — SÓ CRIA empresa que ainda não existe (por nome, dentro da cota certa), com 1 parcela
