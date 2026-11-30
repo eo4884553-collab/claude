@@ -3167,6 +3167,8 @@ VIEWS.dashboard = function(){
   const risco = maiorRiscoAtual();
   const patroGap = Math.max(0, base.patroMin - base.patroContratado);
   const pmoStatus = computePrevistoRealizadoStatus('base');
+  const permutasBase = permutaListaFor('base');
+  const totalPermutas = sum(permutasBase.map(l=>l.valor));
   // Bateria e Feijoada do Bloco têm fontes de "lançamento real" próprias (contribuição por pessoa
   // e pagamento de mesa) que não existem no domínio principal — os blocos de KPI abaixo trocam de
   // conteúdo conforme o domínio pra sempre refletir os lançamentos de verdade daquele domínio.
@@ -3223,6 +3225,7 @@ VIEWS.dashboard = function(){
     isBateria ? ['Total já arrecadado (Bateria)', fmtCur(contribTrk.totalArrecadado)] : ['Ingressos restantes (meta)', fmtInt(Math.max(0,trk.gap))],
     ['Ocupação (Base)', fmtPct(base.ocupacao)],
     ['Patrocínio pipeline', fmtCur(base.patroPipeline)], ['Cobertura de patrocínio', fmtPct(base.cobertura)],
+    ['Patrocínio em permuta (não é caixa)', fmtCur(totalPermutas), 'abrirLupaNumero:dashboard_permutas'],
     ['Capital de giro necessário', fmtCur(capGiroFor('base'))], ['Exposição financeira', fmtCur(cust.bac-base.patroContratado), 'abrirLupaNumero:dashboard_exposicao'],
     ['Forecast final (EAC)', fmtCur(cust.eac), 'abrirLupaNumero:custos_eac'], ['Score de viabilidade', fmtNum(scoreRes.score,1)],
   ];
@@ -3588,6 +3591,15 @@ const LUPA_GERADORES = {
     const cobertos = cs.rows.filter(r=> r.coberturaPermuta>0);
     const linhas = cobertos.map(r=> [r.subcategoria, r.coberturaPermuta, r.permutaDetalhes.map(d=>`${d.empresa} (${fmtCur2(d.valor)})`).join(', ')]);
     return {titulo:'Custo coberto por permuta — por item de Custos', linhas, totalLabel:'Total coberto por permuta', totalDisplay: fmtCur(sum(cobertos.map(r=>r.coberturaPermuta)))};
+  },
+  dashboard_permutas: ()=>{
+    const linhas = permutaListaFor('base');
+    return {
+      titulo:'Patrocínios em permuta (Base) — contam como patrocínio fechado, mas NÃO entram como caixa real; só abatem o custo vinculado',
+      linhas: linhas.map(l=> [`${l.empresa} — ${l.cota}`, l.valor, l.custoLabel ? `cobre: ${l.custoLabel}` : '⚠ ainda sem custo vinculado']),
+      totalLabel: 'Total em permuta',
+      totalDisplay: fmtCur(sum(linhas.map(l=>l.valor))),
+    };
   },
   vendas_ingressos_disponiveis: ()=>{
     const cs = computeScenario('base'), trk = computeVendaTracking();
@@ -5151,6 +5163,20 @@ function tierFechamentosSummary(t){
   let pago=0, totalParcelado=0;
   fechamentos.forEach(f=>{ const s=fechamentoParcelaSummary(f); pago+=s.pago; totalParcelado+=s.total; });
   return {nFechamentos: fechamentos.length, pago, totalParcelado};
+}
+// lista toda empresa fechada marcada "Permuta?" (qualquer cota) — usa o valor do campo "Cobre custo
+// de" (f.permuta.valor), que é o número que de fato abate o Saldo de um item de Custos
+// (coberturaPermuta), não o Valor da parcela (que fica à parte — ver nota em patrocinioDatedAmounts
+// sobre por que permuta nunca conta como caixa). Sinaliza quando ainda não tem custo vinculado, pra
+// ficar fácil achar permuta "perdida" (fechada mas ainda sem apontar pra onde abate).
+function permutaListaFor(scen){
+  const linhas = [];
+  (state.patrocinios[scen]||[]).forEach(t=> (t.fechamentos||[]).forEach(f=>{
+    if(!(f.permuta && f.permuta.ativo)) return;
+    const custo = f.permuta.custoId ? state.custos.find(c=>c.id===f.permuta.custoId) : null;
+    linhas.push({cota: t.cota, empresa: f.empresa||'(sem nome)', valor: Number(f.permuta.valor)||0, custoLabel: custo ? custo.subcategoria : null});
+  }));
+  return linhas;
 }
 VIEWS.patrocinios = function(){
   const scen = state.ui.scenTab.patrocinios;
