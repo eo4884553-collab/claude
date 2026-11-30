@@ -4053,10 +4053,15 @@ function costGroupBlock(scen, group){
   // data-drop-group marca esse card como alvo de "soltar" um item arrastado de outra categoria
   // (ver wireCostDragDrop) — o valor lançado em cada cenário migra junto (convertendo o formato de
   // Operação, que guarda {qty,unitCost}, pra/de número simples das demais categorias)
+  const isFixed = FIXED_COST_GROUP_KEYS.includes(group.key);
+  const rmGroupBtn = isFixed ? '' : (catalog.length
+    ? `<button class="rm" disabled title="Mova ou remova todos os itens desta categoria antes de poder excluí-la">✕</button>`
+    : `<button class="rm" data-action="rmCostGroup:${group.key}" data-confirm="Confirmar ✕" title="Remover esta categoria (clique 2x pra confirmar) — só funciona vazia">✕</button>`);
   return `<div class="card costgroup-card" data-drop-group="${group.key}" style="padding:16px 18px; margin-bottom:14px;">
     <div style="display:flex; justify-content:space-between; align-items:baseline; margin-bottom:10px; gap:10px;">
       <input id="${nameId}" type="text" class="costgroup-name" data-bind="costGroups.${gIdx}.label" value="${esc(group.label)}" style="font-weight:700; font-size:14.5px; border:none; background:transparent; padding:2px 4px; flex:1 1 auto; min-width:0;">
       <span class="mono" style="font-weight:700; color:var(--accent-strong); white-space:nowrap;">${fmtCur(total)}</span>
+      ${rmGroupBtn}
     </div>
     <div class="costitems">${header}${rows}</div>
     <button class="btn small" style="margin-top:10px;" data-action="addCostItem:${group.key}">+ Adicionar item em ${group.label}</button>
@@ -4371,6 +4376,21 @@ ACTIONS.addCostGroup = ()=>{
   SCEN.forEach(s=>{ state.entradas[s][key] = {}; });
   saveState(); render();
 };
+// remove uma categoria de custo extra (não uma das 5 fixas) — só funciona se ela já estiver
+// VAZIA (sem itens), pra nunca apagar um valor lançado sem querer; esvazie arrastando os itens
+// pra outra categoria (⠿) ou removendo cada um (✕) antes. Criada pra limpar categoria duplicada
+// por engano (ex.: importar planilha com o nome genérico de uma categoria que já tinha sido
+// renomeada — ver custoCategoriaProcessarArquivo).
+ACTIONS.rmCostGroup = (groupKey)=>{
+  if(FIXED_COST_GROUP_KEYS.includes(groupKey)) return;
+  if((state.itemCatalog[groupKey]||[]).length) return;
+  const idx = state.costGroups.findIndex(g=>g.key===groupKey);
+  if(idx<0) return;
+  state.costGroups.splice(idx,1);
+  delete state.itemCatalog[groupKey];
+  SCEN.forEach(s=>{ if(state.entradas[s]) delete state.entradas[s][groupKey]; });
+  saveState(); render();
+};
 // insere um novo item de custo no catalogo (afeta os 3 cenarios, com valor 0 — nao mexe no que ja foi lancado)
 ACTIONS.addCostItem = (groupKey)=>{
   const group = state.costGroups.find(g=>g.key===groupKey);
@@ -4452,7 +4472,19 @@ ACTIONS.moveCostItem = (fromGroupKey, itemKey, toGroupKey)=>{
 // bar" é tratada como categoria normal (criada do zero, com os itens da planilha) — e some o valor
 // antigo "Open bar (valor por pessoa)" em Outros, pra não contar em dobro o mesmo custo de duas
 // formas diferentes.
-const CUSTO_CATEGORIA_ALIAS_RENOMEIO = {'estruturas e apoios':'estrutura'};
+// as 5 categorias fixas (FIXED_COST_GROUP_KEYS) podem já ter sido renomeadas pra algo mais
+// descritivo (ex.: "Atrações" -> "Atrações - Produção GABI", "Operação" -> "Operação - EMANUEL
+// JUNIM MARCEL LUCIANO E LU") — se a planilha usa o nome genérico de sempre, isso PRECISA continuar
+// apontando pra essa mesma categoria fixa (por CHAVE, não por nome), senão vira uma categoria NOVA
+// duplicada (bug real encontrado: importar com "Categoria"="Atrações" numa conta que já tinha
+// "Atrações" renomeada criou um "Atrações" novo do zero, do lado do antigo, dobrando o custo).
+// "rename:true" é só pro caso já combinado de Estrutura -> "Estruturas e apoios": aqui SIM a
+// planilha tem um nome mais descritivo que vale a pena assumir como o nome oficial da categoria.
+const FIXED_GROUP_DEFAULT_LABEL = {atracoes:'Atrações', estrutura:'Estrutura', operacao:'Operação', marketing:'Marketing', logistica:'Logística'};
+const CUSTO_CATEGORIA_ALIAS_FIXAS = {'estruturas e apoios': {key:'estrutura', rename:true}};
+Object.keys(FIXED_GROUP_DEFAULT_LABEL).forEach(k=>{
+  CUSTO_CATEGORIA_ALIAS_FIXAS[planilhaNormalizarHeader(FIXED_GROUP_DEFAULT_LABEL[k])] = {key:k, rename:false};
+});
 function custoCategoriaNormTexto(s){ return planilhaNormalizarHeader(s); }
 async function custoCategoriaProcessarArquivo(file){
   if(!state.ui.custoCategoriaImport) state.ui.custoCategoriaImport = {};
@@ -4494,10 +4526,10 @@ async function custoCategoriaProcessarArquivo(file){
 
       let group = state.costGroups.find(g=> custoCategoriaNormTexto(g.label)===categoriaNorm);
       if(!group){
-        const aliasKey = CUSTO_CATEGORIA_ALIAS_RENOMEIO[categoriaNorm];
-        if(aliasKey){
-          group = state.costGroups.find(g=> g.key===aliasKey);
-          if(group && custoCategoriaNormTexto(group.label)!==categoriaNorm){ group.label = categoriaRaw; categoriasRenomeadas++; }
+        const alias = CUSTO_CATEGORIA_ALIAS_FIXAS[categoriaNorm];
+        if(alias){
+          group = state.costGroups.find(g=> g.key===alias.key);
+          if(group && alias.rename && custoCategoriaNormTexto(group.label)!==categoriaNorm){ group.label = categoriaRaw; categoriasRenomeadas++; }
         }
       }
       if(!group){
