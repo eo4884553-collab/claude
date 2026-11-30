@@ -5451,6 +5451,30 @@ ACTIONS.rmPermutaCusto = (scen,i,fi)=>{
   f.permuta.custoId = ''; f.permuta.valor = 0;
   saveState(); render();
 };
+// agrupa os itens de Custos (cs.rows) por categoria pro <select> de "Cobre custo de" (permuta) —
+// cs.rows vem na ordem crua de state.custos, que NÃO reflete a categoria atual de cada item:
+// mover um item de categoria (⠿) ou criar um item novo só altera o campo "grupo"/path dele, nunca
+// a posição dele no array — então a lista ficava com categorias intercaladas/fora de ordem (bug
+// reportado: "Estruturas e apoios" aparecendo espalhada, longe uma parte da outra). Agrupa por
+// "grupo" de verdade e ordena os GRUPOS na mesma ordem oficial de state.costGroups (igual a tela
+// "Custos por categoria") — grupos sintéticos sem categoria própria (Administrativo/Produção/
+// Contingência, dos itens "computed") ficam no fim, em ordem alfabética.
+function permutaCustoGrupos(cs){
+  const porGrupo = new Map();
+  cs.rows.forEach(r=>{
+    if(!porGrupo.has(r.grupo)) porGrupo.set(r.grupo, []);
+    porGrupo.get(r.grupo).push({id:r.id, label:r.subcategoria});
+  });
+  const ordemOficial = (state.costGroups||[]).map(g=>g.label);
+  const grupos = [...porGrupo.keys()].sort((a,b)=>{
+    const ia = ordemOficial.indexOf(a), ib = ordemOficial.indexOf(b);
+    if(ia>=0 && ib>=0) return ia-ib;
+    if(ia>=0) return -1;
+    if(ib>=0) return 1;
+    return a.localeCompare(b,'pt-BR');
+  });
+  return grupos.map(g=>({grupo:g, itens: porGrupo.get(g)}));
+}
 // coluna "Permuta" da tabela de empresas que fecharam uma cota — some (travessão) se a empresa não
 // marcou "permuta"; marcado e sem item escolhido ainda, mostra o <select> pra vincular; vinculado,
 // mostra o item + o campo de valor coberto editável + botão pra desvincular
@@ -5459,10 +5483,10 @@ function permutaCell(cs, scen, i, fi, f){
   if(!p.ativo) return '<span class="hint">—</span>';
   const linked = p.custoId ? cs.rows.find(r=>r.id===p.custoId) : null;
   if(!linked){
-    const opts = cs.rows.map(r=>({id:r.id, label:r.subcategoria, grupo:r.grupo}));
+    const grupos = permutaCustoGrupos(cs);
     return `<select style="font-size:11px; max-width:190px;" onchange="if(this.value){ undoSnapshotStart(); ACTIONS.setPermutaCusto('${scen}',${i},${fi}, this.value); }">
       <option value="">Escolher item de custo…</option>
-      ${opts.map(o=>`<option value="${o.id}">${esc(o.grupo)}: ${esc(o.label)}</option>`).join('')}
+      ${grupos.map(g=>`<optgroup label="${esc(g.grupo)}">${g.itens.map(o=>`<option value="${o.id}">${esc(o.label)}</option>`).join('')}</optgroup>`).join('')}
     </select>`;
   }
   return `<div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
