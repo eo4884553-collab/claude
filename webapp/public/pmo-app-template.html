@@ -3983,6 +3983,27 @@ ACTIONS.closePrevisoesCaixa = ()=>{
 };
 
 /* ================= ENTRADAS PMO ================= */
+// resumo depois de importar a planilha de "Custos por categoria" (ver custoCategoriaProcessarArquivo)
+function custoCategoriaImportResultPanel(r){
+  const itens = [
+    r.criados ? `${r.criados} item${r.criados>1?'ns':'m'} novo${r.criados>1?'s':''} criado${r.criados>1?'s':''}` : null,
+    r.atualizados ? `${r.atualizados} item${r.atualizados>1?'ns':'m'} existente${r.atualizados>1?'s':''} atualizado${r.atualizados>1?'s':''}` : null,
+    r.removidos ? `${r.removidos} item${r.removidos>1?'ns':'m'} removido${r.removidos>1?'s':''} (marcado "Excluir")` : null,
+    r.categoriasNovas ? `${r.categoriasNovas} categoria${r.categoriasNovas>1?'s':''} nova${r.categoriasNovas>1?'s':''} criada${r.categoriasNovas>1?'s':''}` : null,
+    r.categoriasRenomeadas ? `${r.categoriasRenomeadas} categoria${r.categoriasRenomeadas>1?'s':''} renomeada${r.categoriasRenomeadas>1?'s':''}` : null,
+    r.naoAchouPraRemover ? `${r.naoAchouPraRemover} marcado${r.naoAchouPraRemover>1?'s':''} "Excluir" que já não existia (ignorado)` : null,
+  ].filter(Boolean);
+  return `<div class="callout" style="margin-bottom:12px; border-color:var(--good); background:var(--good-soft, var(--surface-2)); color:var(--text);">
+    <div style="display:flex; justify-content:space-between; align-items:flex-start; gap:10px;">
+      <div>
+        <strong>✓ Planilha aplicada no cenário Base</strong> (${r.totalLinhas} linha${r.totalLinhas>1?'s':''} lida${r.totalLinhas>1?'s':''})
+        <ul style="margin:6px 0 0; padding-left:18px;">${itens.map(t=>`<li>${esc(t)}</li>`).join('')}</ul>
+        ${r.tocouOpenBar ? `<div class="hint" style="margin-top:6px;">A categoria "Open bar" foi lançada com itens próprios — o valor antigo "Open bar (valor por pessoa)" em Entradas PMO › Outros foi zerado pra não contar o mesmo custo duas vezes.</div>` : ''}
+      </div>
+      <button class="btn small" data-action="custoCategoriaFecharResultado" title="Fechar este aviso">✕</button>
+    </div>
+  </div>`;
+}
 function readonlyRow(label, value){
   return `<div class="kv"><span class="k">${label}</span><span class="v mono">${value}</span></div>`;
 }
@@ -4177,11 +4198,16 @@ VIEWS.entradas = function(){
     </div>`;
   } else if(sec==='custos'){
     const printHeader = `<div class="print-only-header"><h2 style="margin:0 0 4px;">Custos por categoria — ${esc(SCEN_LABEL[scen])}</h2><div class="hint">Gerado em ${esc(new Date().toLocaleString('pt-BR'))}</div></div>`;
+    const imp = state.ui.custoCategoriaImport || {};
     body = `<div class="hint" style="margin-bottom:12px;">Clique no nome de uma categoria ou de um item para renomeá-lo, use "+ Adicionar item" para criar uma nova linha, ou ✕ para excluir — vale para os 3 cenários e não altera nenhum valor já lançado nos demais itens. Pra mover um item pra outra categoria, arraste pelo ⠿ e solte no card da categoria de destino — o valor lançado nos 3 cenários e o lançamento em Custos migram junto, nada se perde.</div>
-      <div style="display:flex; gap:8px; margin-bottom:12px;">
+      <div style="display:flex; gap:8px; margin-bottom:12px; flex-wrap:wrap;">
         <button class="btn small" data-action="imprimirCustoCategoria" title="Abre a impressão/PDF só com as categorias e valores, sem os botões de edição">🖨️ Exportar PDF</button>
         <button class="btn small" data-action="exportarCustoCategoriaExcel:${scen}" title="Baixa uma planilha .xlsx com todas as categorias e itens deste cenário">📊 Exportar Excel</button>
+        <button class="btn small" data-action="custoCategoriaEscolherArquivo" ${imp.parsing?'disabled':''} title="Envie uma planilha .xlsx (mesmo modelo do Exportar Excel) pra atualizar o cenário Base de uma vez — item com nome igual atualiza, nome novo cria, e marcado 'Excluir' na coluna 'Forma do custo' remove">${imp.parsing ? 'Lendo planilha…' : '📥 Importar planilha (atualiza o Base)'}</button>
+        <input type="file" id="custoCategoriaFileInput" accept=".xlsx,.xls" style="display:none;">
       </div>
+      ${imp.erro ? `<div class="callout" style="margin-bottom:12px; border-color:var(--bad); background:var(--bad-soft); color:var(--bad);">${esc(imp.erro)}</div>` : ''}
+      ${imp.resultado ? custoCategoriaImportResultPanel(imp.resultado) : ''}
       <div class="print-costgroups-area" id="custoCategoriaPrintArea">
         ${printHeader}
         ${state.costGroups.map(g=>costGroupBlock(scen,g)).join('')}
@@ -4412,6 +4438,149 @@ ACTIONS.moveCostItem = (fromGroupKey, itemKey, toGroupKey)=>{
     }
   });
   saveState(); render();
+};
+// importar planilha de "Custos por categoria" (cenário Base) — aceita o mesmo modelo gerado por
+// "📊 Exportar Excel" nesta tela (Categoria | Item | Quantidade | Valor unitário | Total), com
+// colunas extras opcionais (ex.: "Forma do custo", "Responsável") que só servem de guia — não são
+// gravadas em lugar nenhum, exceto "Responsável", que vira o responsável do item quando ele é
+// CRIADO (igual ACTIONS.addCostItem já preenche um responsável padrão pra item novo).
+// Regras: item com nome igual a um já existente NA MESMA categoria (comparação sem acento/maiúsculas)
+// ATUALIZA o valor (Operação: Quantidade+Valor unitário; demais categorias: Total); nome novo CRIA
+// o item (e a linha espelho em Custos, igual ACTIONS.addCostItem); linha com "Forma do custo" =
+// "Excluir" REMOVE o item (se existir, igual ACTIONS.rmCostItem — some de Entradas PMO E de
+// Custos); categoria que não existe ainda é CRIADA (igual ACTIONS.addCostGroup). Categoria "Open
+// bar" é tratada como categoria normal (criada do zero, com os itens da planilha) — e some o valor
+// antigo "Open bar (valor por pessoa)" em Outros, pra não contar em dobro o mesmo custo de duas
+// formas diferentes.
+const CUSTO_CATEGORIA_ALIAS_RENOMEIO = {'estruturas e apoios':'estrutura'};
+function custoCategoriaNormTexto(s){ return planilhaNormalizarHeader(s); }
+async function custoCategoriaProcessarArquivo(file){
+  if(!state.ui.custoCategoriaImport) state.ui.custoCategoriaImport = {};
+  const imp = state.ui.custoCategoriaImport;
+  imp.parsing = true; imp.erro = null; imp.resultado = null;
+  render();
+  try{
+    const XLSX = await ensureXlsxLib();
+    const buf = await file.arrayBuffer();
+    const wb = XLSX.read(buf, {type:'array'});
+    const sheetName = wb.SheetNames.find(n=> custoCategoriaNormTexto(n).includes('custos por categoria')) || wb.SheetNames[0];
+    const sheet = wb.Sheets[sheetName];
+    const linhasCru = XLSX.utils.sheet_to_json(sheet, {header:1, raw:false, defval:''});
+    const headerIdx = linhasCru.findIndex(r=> r.some(c=>custoCategoriaNormTexto(c)==='categoria') && r.some(c=>custoCategoriaNormTexto(c)==='item'));
+    if(headerIdx<0){
+      imp.erro = 'Não encontrei as colunas "Categoria" e "Item" — confira se a planilha segue o modelo exportado por "📊 Exportar Excel" (pode ter colunas extras, mas essas duas precisam existir).';
+      return;
+    }
+    const header = linhasCru[headerIdx].map(custoCategoriaNormTexto);
+    const idx = {
+      formaCusto: header.indexOf('forma do custo'),
+      responsavel: header.indexOf('responsavel'),
+      categoria: header.indexOf('categoria'),
+      item: header.indexOf('item'),
+      qtd: header.indexOf('quantidade'),
+      valorUnit: header.indexOf('valor unitario'),
+      total: header.indexOf('total'),
+    };
+    const linhas = linhasCru.slice(headerIdx+1).filter(r=> r.some(c=>String(c==null?'':c).trim()!==''));
+
+    let criados=0, atualizados=0, removidos=0, categoriasNovas=0, categoriasRenomeadas=0, naoAchouPraRemover=0;
+    let tocouOpenBar = false;
+    linhas.forEach(r=>{
+      const categoriaRaw = String(r[idx.categoria]||'').trim();
+      const itemRaw = String(r[idx.item]||'').trim();
+      if(!categoriaRaw || !itemRaw) return;
+      const categoriaNorm = custoCategoriaNormTexto(categoriaRaw);
+      const formaExcluir = idx.formaCusto>=0 && custoCategoriaNormTexto(r[idx.formaCusto])==='excluir';
+
+      let group = state.costGroups.find(g=> custoCategoriaNormTexto(g.label)===categoriaNorm);
+      if(!group){
+        const aliasKey = CUSTO_CATEGORIA_ALIAS_RENOMEIO[categoriaNorm];
+        if(aliasKey){
+          group = state.costGroups.find(g=> g.key===aliasKey);
+          if(group && custoCategoriaNormTexto(group.label)!==categoriaNorm){ group.label = categoriaRaw; categoriasRenomeadas++; }
+        }
+      }
+      if(!group){
+        if(formaExcluir) return; // nada a excluir — categoria nem existe
+        const key = 'grupo_'+uid();
+        group = {key, label: categoriaRaw};
+        state.costGroups.push(group);
+        state.itemCatalog[key] = [];
+        SCEN.forEach(s=>{ state.entradas[s][key] = {}; });
+        categoriasNovas++;
+        if(categoriaNorm==='open bar') tocouOpenBar = true;
+      }
+      if(categoriaNorm==='open bar') tocouOpenBar = true;
+
+      const catalog = state.itemCatalog[group.key] || (state.itemCatalog[group.key]=[]);
+      const isOp = group.key==='operacao';
+      const itemNorm = custoCategoriaNormTexto(itemRaw);
+      let itemDef = catalog.find(it=> custoCategoriaNormTexto(it.label)===itemNorm);
+
+      if(formaExcluir){
+        if(itemDef){
+          const ci = catalog.findIndex(it=>it.key===itemDef.key);
+          if(ci>=0) catalog.splice(ci,1);
+          if(state.entradas.base[group.key]) delete state.entradas.base[group.key][itemDef.key];
+          state.custos = state.custos.filter(c=> !(c.path[0]===group.key && c.path[1]===itemDef.key));
+          removidos++;
+        } else { naoAchouPraRemover++; }
+        return;
+      }
+
+      const ehNovo = !itemDef;
+      if(ehNovo){
+        itemDef = {key:'item_'+uid(), label:itemRaw};
+        catalog.push(itemDef);
+      }
+      if(!state.entradas.base[group.key]) state.entradas.base[group.key] = {};
+      if(isOp){
+        const qty = planilhaParseNumero(r[idx.qtd]) || 1;
+        const unitCost = planilhaParseNumero(r[idx.valorUnit]);
+        state.entradas.base.operacao[itemDef.key] = {qty, unitCost};
+      } else {
+        state.entradas.base[group.key][itemDef.key] = planilhaParseNumero(r[idx.total]);
+      }
+      if(ehNovo){
+        const responsavelPlanilha = idx.responsavel>=0 ? String(r[idx.responsavel]||'').trim() : '';
+        state.custos.push({
+          id:uid(), grupo:group.label, path:[group.key,itemDef.key], subcategoria:itemRaw, computed:false,
+          fornecedor:'', descricao:'',
+          orcamentoAprovado:null, valorContratado:0, valorPago:0,
+          dataPrevista:'', dataPagamento:'', status:'Não iniciado', comprovantes:[],
+          responsavel: responsavelPlanilha || (group.key==='marketing' ? 'Marketing' : 'Produção'), obs:'',
+          origemPagamento: 'dominio',
+        });
+        criados++;
+      } else {
+        atualizados++;
+      }
+    });
+
+    if(tocouOpenBar) state.entradas.base.outros.openBarValor = 0;
+    imp.resultado = {criados, atualizados, removidos, categoriasNovas, categoriasRenomeadas, naoAchouPraRemover, tocouOpenBar, totalLinhas: linhas.length};
+    saveState();
+  } catch(err){
+    imp.erro = 'Erro ao ler a planilha: ' + (err && err.message ? err.message : String(err));
+  } finally {
+    imp.parsing = false;
+    render();
+  }
+}
+ACTIONS.custoCategoriaEscolherArquivo = ()=>{
+  if(READONLY) return;
+  const input = document.getElementById('custoCategoriaFileInput');
+  if(!input) return;
+  input.value = '';
+  input.onchange = ()=>{
+    const file = input.files && input.files[0];
+    if(file) custoCategoriaProcessarArquivo(file);
+  };
+  input.click();
+};
+ACTIONS.custoCategoriaFecharResultado = ()=>{
+  if(state.ui.custoCategoriaImport) state.ui.custoCategoriaImport.resultado = null;
+  render();
 };
 
 /* ================= VENDAS ================= */
