@@ -6004,7 +6004,9 @@ ACTIONS.planilhaLancarLinha = (idx)=>{
   row.valorContratado = (Number(row.valorContratado)||0) + (Number(linha.valorContratado)||0);
   row.valorPago = (Number(row.valorPago)||0) + (Number(linha.valorPago)||0);
   if(linha.fornecedor && !row.fornecedor) row.fornecedor = linha.fornecedor;
-  if(linha.dataPagamento){
+  // só preenche se o item ainda NÃO tinha data de pagamento — item já lançado de verdade (ex.: um
+  // pagamento parcial anterior) nunca é sobrescrito por um re-import da planilha
+  if(linha.dataPagamento && !row.dataPagamento){
     row.dataPagamento = linha.dataPagamento;
     if(!row.status || row.status==='Não iniciado'){
       row.status = (Number(row.valorPago) >= Number(row.valorContratado) && Number(row.valorContratado)>0) ? 'Pago Total' : 'Pago Parcial';
