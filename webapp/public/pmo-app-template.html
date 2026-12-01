@@ -841,6 +841,10 @@ if(HOSTED){
       const row = state.custos.find(c=>c.id===d.itemId);
       if(row && d.ok){ if(!row.comprovantes) row.comprovantes=[]; row.comprovantes.push(d.path); saveState(); render(); }
       else if(!d.ok){ markSaveStatus('error'); }
+    } else if(d.domain==='patrocinios'){
+      const f = findFechamento(d.itemId);
+      if(f && d.ok){ if(!f.comprovantes) f.comprovantes=[]; f.comprovantes.push(d.path); saveState(); render(); }
+      else if(!d.ok){ markSaveStatus('error'); }
     }
   });
 }
@@ -1450,6 +1454,17 @@ function migrateState(){
       }
       delete t.empresa;
       delete t.parcelas;
+      // permuta cobria só 1 item de Custos (f.permuta.custoId/valor) — agora cobre vários (mesma
+      // empresa pode prestar mais de um serviço, ex.: Segurança + Brigadista), então migra pra uma
+      // lista "coberturas" (mesmo padrão já usado em maoDeObraLink -> maoDeObraLinks, acima).
+      (t.fechamentos||[]).forEach(f=>{
+        if(f.permuta && !Array.isArray(f.permuta.coberturas)){
+          f.permuta.coberturas = f.permuta.custoId ? [{custoId:f.permuta.custoId, valor:Number(f.permuta.valor)||0}] : [];
+        }
+        if(f.permuta){ delete f.permuta.custoId; delete f.permuta.valor; }
+        // comprovante de pagamento por empresa fechada (mesma ideia do já existente em Custos)
+        if(!f.comprovantes) f.comprovantes = [];
+      });
     });
   });
   // comprovantes de pagamento por item de custo — agora é uma LISTA (item pode ter varios
@@ -1996,10 +2011,14 @@ function permutaDetalhesPorCusto(){
   (state.patrocinios.base||[]).forEach(t=>{
     (t.fechamentos||[]).forEach(f=>{
       const p = f.permuta;
-      if(p && p.ativo && p.custoId){
-        if(!out[p.custoId]) out[p.custoId] = [];
-        out[p.custoId].push({empresa: f.empresa||'(sem nome)', cota: t.cota, valor: Number(p.valor)||0});
-      }
+      if(!p || !p.ativo) return;
+      // uma empresa pode cobrir mais de um item de Custos no mesmo patrocínio (ex.: Segurança +
+      // Brigadista) — cada cobertura abate o Saldo do seu próprio item, independente das outras.
+      (p.coberturas||[]).forEach(cob=>{
+        if(!cob.custoId) return;
+        if(!out[cob.custoId]) out[cob.custoId] = [];
+        out[cob.custoId].push({empresa: f.empresa||'(sem nome)', cota: t.cota, valor: Number(cob.valor)||0});
+      });
     });
   });
   return out;
@@ -5195,22 +5214,32 @@ function tierFechamentosSummary(t){
   fechamentos.forEach(f=>{ const s=fechamentoParcelaSummary(f); pago+=s.pago; totalParcelado+=s.total; });
   return {nFechamentos: fechamentos.length, pago, totalParcelado};
 }
-// lista toda empresa fechada marcada "Permuta?" (qualquer cota) — usa o valor do campo "Cobre custo
-// de" (f.permuta.valor), que é o número que de fato abate o Saldo de um item de Custos
-// (coberturaPermuta), não o Valor da parcela (que fica à parte — ver nota em patrocinioDatedAmounts
-// sobre por que permuta nunca conta como caixa). Sinaliza quando ainda não tem custo vinculado, pra
+// lista toda empresa fechada marcada "Permuta?" (qualquer cota) — 1 linha por item de Custos que
+// ela cobre (f.permuta.coberturas), já que a mesma empresa pode cobrir mais de um (ex.: Segurança +
+// Brigadista), cada um com seu próprio valor — que é o número que de fato abate o Saldo daquele
+// item (coberturaPermuta), não o Valor da parcela (que fica à parte — ver nota em
+// patrocinioDatedAmounts sobre por que permuta nunca conta como caixa). Empresa marcada permuta mas
+// AINDA sem nenhum custo vinculado vira 1 linha só, com o valor total parcelado e um aviso — pra
 // ficar fácil achar permuta "perdida" (fechada mas ainda sem apontar pra onde abate).
 function permutaListaFor(scen){
   const linhas = [];
   (state.patrocinios[scen]||[]).forEach(t=> (t.fechamentos||[]).forEach(f=>{
     if(!(f.permuta && f.permuta.ativo)) return;
-    const custo = f.permuta.custoId ? state.custos.find(c=>c.id===f.permuta.custoId) : null;
     // data prevista/pagamento vêm da(s) parcela(s) do fechamento — mesmo campo usado em
     // patrocinioDatedAmounts pra "quando" a permuta aconteceu, mesmo não sendo caixa de verdade
     const parcelas = f.parcelas||[];
     const dataPrevista = parcelas.map(p=>p.dataPrevista).filter(Boolean).sort().pop() || '';
     const dataPagamento = parcelas.map(p=>p.dataPagamento).filter(Boolean).sort().pop() || '';
-    linhas.push({cota: t.cota, empresa: f.empresa||'(sem nome)', valor: Number(f.permuta.valor)||0, custoLabel: custo ? custo.subcategoria : null, dataPrevista, dataPagamento});
+    const coberturas = (Array.isArray(f.permuta.coberturas) ? f.permuta.coberturas : []).filter(c=>c.custoId);
+    if(!coberturas.length){
+      const valorTotal = sum(parcelas.map(p=>Number(p.valor)||0));
+      linhas.push({cota: t.cota, empresa: f.empresa||'(sem nome)', valor: valorTotal, custoLabel: null, dataPrevista, dataPagamento});
+      return;
+    }
+    coberturas.forEach(cob=>{
+      const custo = state.custos.find(c=>c.id===cob.custoId);
+      linhas.push({cota: t.cota, empresa: f.empresa||'(sem nome)', valor: Number(cob.valor)||0, custoLabel: custo ? custo.subcategoria : '(item removido)', dataPrevista, dataPagamento});
+    });
   }));
   return linhas;
 }
@@ -5245,7 +5274,16 @@ VIEWS.patrocinios = function(){
     const fechRows = (t.fechamentos||[]).map((f,fi)=>{
       const fsum = fechamentoParcelaSummary(f);
       const isParcOpen = !!openParc[f.id];
-      const p = f.permuta || {ativo:false, custoId:'', valor:0};
+      const p = f.permuta || {ativo:false, coberturas:[]};
+      const comprovantes = f.comprovantes||[];
+      const comprovantesList = comprovantes.map((path,ci)=>`<span style="display:flex; align-items:center; gap:3px;">
+          <button class="btn small" data-action="viewComprovantePatrocinio:${f.id}:${ci}" title="Ver comprovante ${ci+1}">📎 Ver ${comprovantes.length>1?ci+1:''}</button>
+          <button class="rm" data-action="rmComprovantePatrocinio:${f.id}:${ci}" title="Remover este anexo">✕</button>
+        </span>`).join('');
+      const comprovanteCell = `<div style="display:flex; flex-direction:column; gap:4px; align-items:flex-start;">
+          ${comprovantesList}
+          <button class="btn small" data-action="attachComprovantePatrocinio:${f.id}" title="Anexar comprovante de pagamento">+ Anexar</button>
+        </div>`;
       const fRow = `<tr>
         <td>${tblInput(`patrocinios.${scen}.${i}.fechamentos.${fi}.empresa`, f.empresa, {width:'160px'})}</td>
         <td class="num mono">${fmtCur(fsum.pago)}</td>
@@ -5253,6 +5291,7 @@ VIEWS.patrocinios = function(){
         <td style="text-align:center;"><input type="checkbox" data-action="togglePermutaFechamento:${scen}:${i}:${fi}" ${p.ativo?'checked':''} title="Em vez de pagar em dinheiro, essa empresa cobre parte do custo de um item (permuta)"></td>
         <td>${permutaCell(cs, scen, i, fi, f)}</td>
         <td><button class="btn small" data-action="toggleFechamentoParcelas:${f.id}">${fsum.n ? `📅 ${fsum.n} parcela${fsum.n>1?'s':''}` : '📅 Parcelas'}</button></td>
+        <td>${comprovanteCell}</td>
         <td><button class="rm" data-action="rmFechamento:${scen}:${i}:${fi}">✕</button></td>
       </tr>`;
       if(!isParcOpen) return fRow;
@@ -5263,7 +5302,7 @@ VIEWS.patrocinios = function(){
         <td>${parcelaStatusBadge(pc)}</td>
         <td><button class="rm" data-action="rmParcela:${scen}:${i}:${fi}:${pi}">✕</button></td>
       </tr>`).join('');
-      return fRow + `<tr><td colspan="7" style="background:var(--surface-1, #fff); padding:8px 12px;">
+      return fRow + `<tr><td colspan="8" style="background:var(--surface-1, #fff); padding:8px 12px;">
         <div style="font-size:12px; font-weight:700; margin-bottom:6px;">Parcelas de "${esc(f.empresa||'(sem nome)')}" ${fsum.n?`<span class="hint" style="font-weight:400;">— pago ${fmtCur(fsum.pago)} de ${fmtCur(fsum.total)}</span>`:''}</div>
         <table style="width:auto; min-width:560px;"><thead><tr><th class="num">Valor</th><th>Data prevista</th><th>Data de pagamento</th><th>Status</th><th></th></tr></thead>
         <tbody>${parcelaRows || `<tr><td colspan="5" class="hint">Nenhuma parcela ainda.</td></tr>`}</tbody></table>
@@ -5273,8 +5312,8 @@ VIEWS.patrocinios = function(){
 
     return mainRow + `<tr><td colspan="9" style="background:var(--surface-2); padding:10px 14px;">
       <div style="font-size:12.5px; font-weight:700; margin-bottom:6px;">Empresas que fecharam "${esc(t.cota)}" <span class="hint" style="font-weight:400;">(meta: ${t.qtd})</span> ${fs.nFechamentos?`<span class="hint" style="font-weight:400;">— pago ${fmtCur(fs.pago)} de ${fmtCur(fs.totalParcelado)} parcelado</span>`:''}</div>
-      <table style="width:auto; min-width:760px;"><thead><tr><th>Empresa</th><th class="num">Pago</th><th class="num">Pendente</th><th>Permuta?</th><th>Cobre custo de</th><th>Parcelas</th><th></th></tr></thead>
-      <tbody>${fechRows || `<tr><td colspan="7" class="hint">Nenhuma empresa fechou essa cota ainda.</td></tr>`}</tbody></table>
+      <table style="width:auto; min-width:760px;"><thead><tr><th>Empresa</th><th class="num">Pago</th><th class="num">Pendente</th><th>Permuta?</th><th>Cobre custo de</th><th>Parcelas</th><th>Comprovante</th><th></th></tr></thead>
+      <tbody>${fechRows || `<tr><td colspan="8" class="hint">Nenhuma empresa fechou essa cota ainda.</td></tr>`}</tbody></table>
       <button class="btn small" style="margin-top:8px;" data-action="addFechamento:${scen}:${i}">+ Adicionar empresa</button>
       <button class="btn small" style="margin-top:8px; margin-left:6px;" data-action="colarEmpresasTier:${scen}:${i}" title="Cole uma lista de nomes (um por linha) e lança todas de uma vez">📋 Colar lista de empresas</button>
     </td></tr>`;
@@ -5297,6 +5336,7 @@ VIEWS.patrocinios = function(){
     <button class="btn small" data-action="exportarPatrociniosExcel:${scen}" title="Baixa uma planilha .xlsx com cota, empresa, valor e permuta de cada empresa fechada">📊 Exportar Excel</button>
     <button class="btn small" data-action="patrociniosEscolherArquivo" ${imp.parsing?'disabled':''} title="Envie uma planilha .xlsx (mesmo modelo do Exportar Excel) — só cria empresa nova, nunca sobrescreve uma que já existe">${imp.parsing ? 'Lendo planilha…' : '📥 Importar planilha (cria as que faltam)'}</button>
     <input type="file" id="patrociniosFileInput" accept=".xlsx,.xls" style="display:none;">
+    <input type="file" id="patrocinioComprovanteFileInput" accept="image/*,application/pdf" style="display:none;">
   </div>
   ${imp.erro ? `<div class="callout" style="margin-bottom:12px; border-color:var(--bad); background:var(--bad-soft); color:var(--bad);">${esc(imp.erro)}</div>` : ''}
   ${imp.resultado ? patrociniosImportResultPanel(imp.resultado) : ''}
@@ -5470,9 +5510,9 @@ async function patrociniosProcessarArquivo(file){
       const valor = planilhaParseNumero(r[idx.valor]);
       const ehPermuta = idx.permuta>=0 && /^(sim|s|true|1)$/.test(custoCategoriaNormTexto(r[idx.permuta]));
       tier.fechamentos.push({
-        id:uid(), empresa:empresaRaw,
+        id:uid(), empresa:empresaRaw, comprovantes:[],
         parcelas: valor ? [{valor, dataPrevista:'', dataPagamento:''}] : [],
-        permuta: ehPermuta ? {ativo:true, custoId:'', valor} : {ativo:false, custoId:'', valor:0},
+        permuta: {ativo:ehPermuta, coberturas:[]},
       });
       criados++;
     });
@@ -5560,21 +5600,63 @@ ACTIONS.rmParcela = (scen,i,fi,pi)=>{
 ACTIONS.togglePermutaFechamento = (scen,i,fi)=>{
   const t = state.patrocinios[scen][Number(i)]; if(!t) return;
   const f = t.fechamentos && t.fechamentos[Number(fi)]; if(!f) return;
-  if(!f.permuta) f.permuta = {ativo:false, custoId:'', valor:0};
+  if(!f.permuta) f.permuta = {ativo:false, coberturas:[]};
   f.permuta.ativo = !f.permuta.ativo;
   saveState(); render();
 };
-ACTIONS.setPermutaCusto = (scen,i,fi,custoId)=>{
+// uma mesma empresa pode cobrir mais de um item de Custos na mesma permuta (ex.: presta serviço de
+// Segurança E fornece o custo de Brigadista) — cada item vinculado tem seu próprio valor coberto,
+// editável, pra cobrir só uma PARTE do custo quando o resto for pago em dinheiro de verdade.
+ACTIONS.addPermutaCobertura = (scen,i,fi,custoId)=>{
   const t = state.patrocinios[scen][Number(i)]; if(!t) return;
   const f = t.fechamentos && t.fechamentos[Number(fi)]; if(!f) return;
-  if(!f.permuta) f.permuta = {ativo:true, custoId:'', valor:0};
-  f.permuta.custoId = custoId;
+  if(!f.permuta) f.permuta = {ativo:true, coberturas:[]};
+  if(!Array.isArray(f.permuta.coberturas)) f.permuta.coberturas = [];
+  if(!custoId || f.permuta.coberturas.some(c=>c.custoId===custoId)) return;
+  // sugere como valor inicial o Saldo (quanto ainda falta pagar) do item escolhido — editável logo
+  // em seguida, caso só uma parte desse saldo seja coberta pela permuta e o resto precise ser pago
+  const custo = computeCustosSummary().rows.find(r=>r.id===custoId);
+  f.permuta.coberturas.push({custoId, valor: custo ? Math.max(0, Math.round(custo.saldo)) : 0});
   saveState(); render();
 };
-ACTIONS.rmPermutaCusto = (scen,i,fi)=>{
+ACTIONS.rmPermutaCobertura = (scen,i,fi,custoId)=>{
   const t = state.patrocinios[scen][Number(i)]; if(!t) return;
   const f = t.fechamentos && t.fechamentos[Number(fi)]; if(!f || !f.permuta) return;
-  f.permuta.custoId = ''; f.permuta.valor = 0;
+  f.permuta.coberturas = (f.permuta.coberturas||[]).filter(c=>c.custoId!==custoId);
+  saveState(); render();
+};
+// acha um fechamento (empresa que fechou uma cota) pelo id, em qualquer cenário/cota — usado pelos
+// comprovantes de pagamento (ver requestComprovanteUpload acima), que só conhecem o id do
+// fechamento, não a posição dele no array (que pode mudar entre o pedido e a resposta do upload).
+function findFechamento(fechamentoId){
+  let found = null;
+  SCEN.forEach(s=> (state.patrocinios[s]||[]).forEach(t=> (t.fechamentos||[]).forEach(f=>{ if(f.id===fechamentoId) found=f; })));
+  return found;
+}
+// comprovante de pagamento por empresa fechada (mesma ideia do já existente em Custos) — útil
+// quando a parte paga em dinheiro de verdade (fora da permuta) já tiver sido quitada.
+ACTIONS.attachComprovantePatrocinio = (fechamentoId)=>{
+  if(READONLY) return;
+  const input = document.getElementById('patrocinioComprovanteFileInput');
+  if(!input) return;
+  input.value = '';
+  input.onchange = ()=>{
+    const file = input.files && input.files[0];
+    if(!file) return;
+    requestComprovanteUpload('patrocinios', fechamentoId, file);
+  };
+  input.click();
+};
+ACTIONS.viewComprovantePatrocinio = (fechamentoId,ci)=>{
+  const f = findFechamento(fechamentoId);
+  const path = f && f.comprovantes && f.comprovantes[Number(ci)];
+  if(path) requestComprovanteView(path);
+};
+ACTIONS.rmComprovantePatrocinio = (fechamentoId,ci)=>{
+  if(READONLY) return;
+  const f = findFechamento(fechamentoId);
+  if(!f || !f.comprovantes) return;
+  f.comprovantes.splice(Number(ci),1);
   saveState(); render();
 };
 // agrupa os itens de Custos (cs.rows) por categoria pro <select> de "Cobre custo de" (permuta) —
@@ -5602,24 +5684,30 @@ function permutaCustoGrupos(cs){
   return grupos.map(g=>({grupo:g, itens: porGrupo.get(g)}));
 }
 // coluna "Permuta" da tabela de empresas que fecharam uma cota — some (travessão) se a empresa não
-// marcou "permuta"; marcado e sem item escolhido ainda, mostra o <select> pra vincular; vinculado,
-// mostra o item + o campo de valor coberto editável + botão pra desvincular
+// marcou "permuta". Marcado, mostra um chip por item de Custos já coberto (com o valor coberto
+// editável + botão pra desvincular) e, abaixo, um <select> pra cobrir mais um item — a mesma
+// empresa pode cobrir vários custos diferentes na mesma permuta (ex.: Segurança + Brigadista).
 function permutaCell(cs, scen, i, fi, f){
-  const p = f.permuta || {ativo:false, custoId:'', valor:0};
+  const p = f.permuta || {ativo:false, coberturas:[]};
   if(!p.ativo) return '<span class="hint">—</span>';
-  const linked = p.custoId ? cs.rows.find(r=>r.id===p.custoId) : null;
-  if(!linked){
-    const grupos = permutaCustoGrupos(cs);
-    return `<select style="font-size:11px; max-width:190px;" onchange="if(this.value){ undoSnapshotStart(); ACTIONS.setPermutaCusto('${scen}',${i},${fi}, this.value); }">
-      <option value="">Escolher item de custo…</option>
-      ${grupos.map(g=>`<optgroup label="${esc(g.grupo)}">${g.itens.map(o=>`<option value="${o.id}">${esc(o.label)}</option>`).join('')}</optgroup>`).join('')}
-    </select>`;
-  }
-  return `<div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
-    <span class="hint" style="white-space:nowrap;">${esc(linked.grupo)}: ${esc(linked.subcategoria)}</span>
-    ${tblInput(`patrocinios.${scen}.${i}.fechamentos.${fi}.permuta.valor`, p.valor, {type:'number', step:'50', cls:'num', width:'90px'})}
-    <button class="rm" data-action="rmPermutaCusto:${scen}:${i}:${fi}" title="Desvincular sem desmarcar permuta">✕</button>
-  </div>`;
+  const coberturas = Array.isArray(p.coberturas) ? p.coberturas : [];
+  const linkedIds = new Set(coberturas.map(c=>c.custoId));
+  const grupos = permutaCustoGrupos(cs)
+    .map(g=>({grupo:g.grupo, itens: g.itens.filter(it=>!linkedIds.has(it.id))}))
+    .filter(g=>g.itens.length);
+  const chips = coberturas.map(cob=>{
+    const linked = cs.rows.find(r=>r.id===cob.custoId);
+    return `<div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
+      <span class="hint" style="white-space:nowrap;">${linked ? esc(linked.grupo)+': '+esc(linked.subcategoria) : '(item removido)'}</span>
+      ${tblInput(`patrocinios.${scen}.${i}.fechamentos.${fi}.permuta.coberturas.${coberturas.indexOf(cob)}.valor`, cob.valor, {type:'number', step:'50', cls:'num', width:'90px'})}
+      <button class="rm" data-action="rmPermutaCobertura:${scen}:${i}:${fi}:${cob.custoId}" title="Desvincular sem desmarcar permuta">✕</button>
+    </div>`;
+  }).join('');
+  const addSelect = grupos.length ? `<select style="font-size:11px; max-width:190px;" onchange="if(this.value){ undoSnapshotStart(); ACTIONS.addPermutaCobertura('${scen}',${i},${fi}, this.value); this.value=''; }">
+    <option value="">${coberturas.length ? '+ Cobrir mais um custo…' : 'Escolher item de custo…'}</option>
+    ${grupos.map(g=>`<optgroup label="${esc(g.grupo)}">${g.itens.map(o=>`<option value="${o.id}">${esc(o.label)}</option>`).join('')}</optgroup>`).join('')}
+  </select>` : '';
+  return `<div style="display:flex; flex-direction:column; gap:6px; align-items:flex-start;">${chips}${addSelect}</div>`;
 }
 
 /* ================= CUSTOS ================= */
