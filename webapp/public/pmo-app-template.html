@@ -1883,12 +1883,19 @@ function computeBebidas(scen){
 const FIXED_COST_GROUP_KEYS = ['atracoes','estrutura','operacao','marketing','logistica'];
 function computeCustoGroups(scen){
   const e = state.entradas[scen];
-  const subAtracoes = sumObj(e.atracoes), subEstrutura = sumObj(e.estrutura), subOperacao = sumOperacao(e.operacao),
-        subMarketing = sumObj(e.marketing), subLogistica = sumObj(e.logistica);
+  const permutaPorGrupo = permutaCoberturaPorGrupo();
+  // abate, do total de cada grupo, o quanto já é coberto por permuta (mesmo princípio de sempre:
+  // permuta não é caixa de verdade, então não deveria pesar no Custo total do cenário/Dashboard,
+  // mesmo que o item esteja normalmente lançado em Entradas PMO) — nunca deixa o grupo negativo.
+  const subAtracoes = Math.max(0, sumObj(e.atracoes) - (permutaPorGrupo.atracoes||0)),
+        subEstrutura = Math.max(0, sumObj(e.estrutura) - (permutaPorGrupo.estrutura||0)),
+        subOperacao = Math.max(0, sumOperacao(e.operacao) - (permutaPorGrupo.operacao||0)),
+        subMarketing = Math.max(0, sumObj(e.marketing) - (permutaPorGrupo.marketing||0)),
+        subLogistica = Math.max(0, sumObj(e.logistica) - (permutaPorGrupo.logistica||0));
   // categorias extras criadas pelo usuario (alem das 5 padrao) somam juntas aqui — cada uma
   // continua com seu proprio total na tela, so entram somadas no custo total do cenario
   const extraGroups = (state.costGroups||[]).filter(g=> !FIXED_COST_GROUP_KEYS.includes(g.key));
-  const subExtra = sum(extraGroups.map(g=> sumObj(e[g.key]||{})));
+  const subExtra = sum(extraGroups.map(g=> Math.max(0, sumObj(e[g.key]||{}) - (permutaPorGrupo[g.key]||0))));
   // custo direto "fixo": nao inclui taxa sobre ingressos nem open bar (ver computeScenario)
   const custoDiretos = subAtracoes+subEstrutura+subOperacao+subMarketing+subLogistica+subExtra+e.outros.despesasAdm;
   return {subAtracoes, subEstrutura, subOperacao, subMarketing, subLogistica, subExtra, extraGroups, custoDiretos};
@@ -2039,6 +2046,25 @@ function permutaDetalhesPorCusto(){
         out[cob.custoId].push({empresa: f.empresa||'(sem nome)', cota: t.cota, valor});
       });
     });
+  });
+  return out;
+}
+// mesma cobertura por permuta acima (permutaDetalhesPorCusto), só agregada por GRUPO de Entradas
+// PMO (atracoes/estrutura/operacao/marketing/logistica/extra) em vez de por item — usada por
+// computeCustoGroups pra abater do Custo total do cenário/Dashboard, já que um item de Custos
+// coberto por permuta pode (e deve) continuar lançado normalmente em Entradas PMO, pra aparecer
+// em "Custo por categoria" nos 3 cenários, sem contar como custo real em dinheiro.
+function permutaCoberturaPorGrupo(){
+  const porCusto = permutaDetalhesPorCusto();
+  const byId = new Map(state.custos.map(c=>[c.id,c]));
+  const out = {};
+  Object.keys(porCusto).forEach(custoId=>{
+    const c = byId.get(custoId);
+    if(!c || !c.path || !c.path[0]) return;
+    const groupKey = FIXED_COST_GROUP_KEYS.includes(c.path[0]) ? c.path[0] : (c.path[0]==='outros' ? null : c.path[0]);
+    if(!groupKey) return; // "outros" (administrativo/contingência) não participa dessa dedução
+    const total = sum(porCusto[custoId].map(d=>d.valor));
+    out[groupKey] = (out[groupKey]||0) + total;
   });
   return out;
 }
