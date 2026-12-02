@@ -3262,7 +3262,8 @@ VIEWS.dashboard = function(){
         <div class="kv"><span class="k">↳ Ativações</span><span class="v">${fmtCur(c.receitaConsumo)}</span></div>
         <div class="kv"><span class="k">↳ Itens vendidos (planejado)</span><span class="v">${fmtCur(c.receitaItensVendidos)}</span></div>
         <div class="kv total saldo-kpi-clickable" data-action="openScenarioBreakdown:${scen}:custo" title="Clique para ver de onde vem"><span class="k">Custo total 🔎</span><span class="v">${fmtCur(c.custoTotal)}</span></div>
-        <div class="kv total"><span class="k">Resultado</span><span class="v" style="color:${c.resultado>=0?'var(--good)':'var(--bad)'}">${fmtCur(c.resultado)}</span></div>
+        <div class="kv total saldo-kpi-clickable" data-action="openScenarioBreakdown:${scen}:custoComPermuta" title="Clique para ver de onde vem"><span class="k">Custo total do evento (com permuta) 🔎</span><span class="v">${fmtCur(c.custoTotal + totalPermutas)}</span></div>
+        <div class="kv total saldo-kpi-clickable" data-action="openScenarioBreakdown:${scen}:resultado" title="Clique para ver de onde vem"><span class="k">Resultado 🔎</span><span class="v" style="color:${c.resultado>=0?'var(--good)':'var(--bad)'}">${fmtCur(c.resultado)}</span></div>
         <div class="kv"><span class="k">Margem líquida</span><span class="v">${fmtPct(c.margem)}</span></div>
         <div class="kv"><span class="k">Pagantes</span><span class="v">${fmtInt(c.pagantes)}</span></div>
         <div class="kv"><span class="k">Capacidade utilizada</span><span class="v">${fmtPct(c.ocupacao)}</span></div>
@@ -3522,6 +3523,14 @@ function scenarioBreakdownLightbox(){
       ['Custo total', -c.custoTotal, null],
     ];
     total = c.resultado;
+  } else if(tipo==='custoComPermuta'){
+    titulo = `Custo total do evento (com permuta) — ${SCEN_LABEL[scen]}`;
+    const totalPermutasBd = sum(permutaListaFor('base').map(l=>l.valor));
+    linhas = [
+      ['Custo total (em dinheiro)', c.custoTotal, 'o que sai do caixa de verdade — mesmo valor do KPI "Custo total"'],
+      ['Permuta (custo coberto por patrocínio, não é caixa)', totalPermutasBd, 'itens de Custos cobertos por permuta (ver aba Patrocínios) — somados aqui só pra mostrar o custo REAL do evento, incluindo o que foi "pago" em permuta'],
+    ];
+    total = c.custoTotal + totalPermutasBd;
   } else {
     titulo = `Custo total — ${SCEN_LABEL[scen]}`;
     const extraRows = (c.extraGroups||[]).map(g=> [g.label, sumObj(e[g.key]||{}), 'categoria de custo extra, cadastrada em Entradas PMO']);
