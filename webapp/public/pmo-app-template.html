@@ -2001,6 +2001,21 @@ function qtdVendidaPorCustoLink(){
   });
   return out;
 }
+// valor "base" de um item de Custos pra SUGERIR como cobertura de permuta: o Valor contratado (o
+// que já foi de fato lançado/negociado), ou, se ainda não tiver nada contratado, o orçamento
+// aprovado (ou o inicial, se nunca revisado) — mesma lógica de orcInicial/orcAprovado dentro de
+// computeCustosSummary(), extraída pra cá porque permutaDetalhesPorCusto (abaixo) roda ANTES da
+// lista de linhas existir, pra poder alimentar o coberturaPermuta de cada linha.
+function custoValorBaseParaPermuta(c){
+  if(!c) return 0;
+  const contratado = Number(c.valorContratado)||0;
+  if(contratado>0) return contratado;
+  const orcInicial = c.computed ? computedCostValue(c)
+    : c.path[0]==='operacao' ? opItemTotal(getPath(state.entradas.base, c.path))
+    : (getPath(state.entradas.base, c.path) ?? 0);
+  const orcAprovado = (c.orcamentoAprovado==null) ? orcInicial : Number(c.orcamentoAprovado);
+  return orcAprovado||0;
+}
 // patrocínio por permuta: uma empresa que fechou uma cota (ver VIEWS.patrocinios) pode, em vez de
 // pagar em dinheiro, cobrir parte do custo de um item específico de Custos (ex.: item custa R$1000,
 // a permuta cobre R$500, sobra R$500 pra pagar em dinheiro). Cada fechamento marcado "permuta" e
@@ -2014,10 +2029,14 @@ function permutaDetalhesPorCusto(){
       if(!p || !p.ativo) return;
       // uma empresa pode cobrir mais de um item de Custos no mesmo patrocínio (ex.: Segurança +
       // Brigadista) — cada cobertura abate o Saldo do seu próprio item, independente das outras.
+      // cob.valor ainda null (nunca editado na mão) SEGUE ACOMPANHANDO o valor do custo (igual
+      // "Qtd. comprada" acompanha Entradas PMO até a pessoa editar — ver custosQtdCompradaEfetiva);
+      // editar o campo (mesmo que pro mesmo número) trava um valor fixo a partir dali.
       (p.coberturas||[]).forEach(cob=>{
         if(!cob.custoId) return;
+        const valor = (cob.valor==null) ? custoValorBaseParaPermuta(state.custos.find(c=>c.id===cob.custoId)) : (Number(cob.valor)||0);
         if(!out[cob.custoId]) out[cob.custoId] = [];
-        out[cob.custoId].push({empresa: f.empresa||'(sem nome)', cota: t.cota, valor: Number(cob.valor)||0});
+        out[cob.custoId].push({empresa: f.empresa||'(sem nome)', cota: t.cota, valor});
       });
     });
   });
@@ -5238,7 +5257,8 @@ function permutaListaFor(scen){
     }
     coberturas.forEach(cob=>{
       const custo = state.custos.find(c=>c.id===cob.custoId);
-      linhas.push({cota: t.cota, empresa: f.empresa||'(sem nome)', valor: Number(cob.valor)||0, custoLabel: custo ? custo.subcategoria : '(item removido)', dataPrevista, dataPagamento});
+      const valorEfetivo = cob.valor==null ? custoValorBaseParaPermuta(custo) : (Number(cob.valor)||0);
+      linhas.push({cota: t.cota, empresa: f.empresa||'(sem nome)', valor: valorEfetivo, custoLabel: custo ? custo.subcategoria : '(item removido)', dataPrevista, dataPagamento});
     });
   }));
   return linhas;
@@ -5613,10 +5633,12 @@ ACTIONS.addPermutaCobertura = (scen,i,fi,custoId)=>{
   if(!f.permuta) f.permuta = {ativo:true, coberturas:[]};
   if(!Array.isArray(f.permuta.coberturas)) f.permuta.coberturas = [];
   if(!custoId || f.permuta.coberturas.some(c=>c.custoId===custoId)) return;
-  // sugere como valor inicial o Saldo (quanto ainda falta pagar) do item escolhido — editável logo
-  // em seguida, caso só uma parte desse saldo seja coberta pela permuta e o resto precise ser pago
-  const custo = computeCustosSummary().rows.find(r=>r.id===custoId);
-  f.permuta.coberturas.push({custoId, valor: custo ? Math.max(0, Math.round(custo.saldo)) : 0});
+  // valor começa null — SEGUE ACOMPANHANDO o valor do custo (contratado, ou orçamento se ainda não
+  // tiver nada contratado) automaticamente, inclusive se o custo mudar depois — igual "Qtd.
+  // comprada" acompanha Entradas PMO (ver custosQtdCompradaEfetiva). No momento em que a pessoa
+  // edita esse campo na mão (mesmo que pro mesmo número), ele vira fixo e para de acompanhar — é o
+  // "editável caso só uma parte seja permuta" pedido.
+  f.permuta.coberturas.push({custoId, valor: null});
   saveState(); render();
 };
 ACTIONS.rmPermutaCobertura = (scen,i,fi,custoId)=>{
@@ -5697,9 +5719,14 @@ function permutaCell(cs, scen, i, fi, f){
     .filter(g=>g.itens.length);
   const chips = coberturas.map(cob=>{
     const linked = cs.rows.find(r=>r.id===cob.custoId);
+    // valor ainda null (nunca editado na mão) mostra o valor ATUAL do custo, acompanhando
+    // automaticamente — editar o campo trava um valor fixo a partir dali (ver addPermutaCobertura)
+    const valorEfetivo = cob.valor==null ? custoValorBaseParaPermuta(linked) : cob.valor;
+    const autoIcon = cob.valor==null ? `<span class="hint" title="Acompanha automaticamente o valor atual deste item de Custos — edite pra travar um valor fixo (ex.: cobrir só parte, o resto em dinheiro)">🔄</span>` : '';
     return `<div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
       <span class="hint" style="white-space:nowrap;">${linked ? esc(linked.grupo)+': '+esc(linked.subcategoria) : '(item removido)'}</span>
-      ${tblInput(`patrocinios.${scen}.${i}.fechamentos.${fi}.permuta.coberturas.${coberturas.indexOf(cob)}.valor`, cob.valor, {type:'number', step:'50', cls:'num', width:'90px'})}
+      ${tblInput(`patrocinios.${scen}.${i}.fechamentos.${fi}.permuta.coberturas.${coberturas.indexOf(cob)}.valor`, valorEfetivo, {type:'number', step:'50', cls:'num', width:'90px'})}
+      ${autoIcon}
       <button class="rm" data-action="rmPermutaCobertura:${scen}:${i}:${fi}:${cob.custoId}" title="Desvincular sem desmarcar permuta">✕</button>
     </div>`;
   }).join('');
