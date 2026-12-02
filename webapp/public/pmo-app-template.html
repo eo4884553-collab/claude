@@ -4160,15 +4160,20 @@ function readonlyRow(label, value){
 // resumo depois de importar a planilha de Patrocínios (ver patrociniosProcessarArquivo)
 function patrociniosImportResultPanel(r){
   const itens = [
-    r.criados ? `${r.criados} empresa${r.criados>1?'s':''} nova${r.criados>1?'s':''} criada${r.criados>1?'s':''} (com 1 parcela no valor informado, sem data ainda)` : null,
+    r.criados ? `${r.criados} empresa${r.criados>1?'s':''} nova${r.criados>1?'s':''} criada${r.criados>1?'s':''} (com 1 parcela no valor/datas informados)` : null,
     r.jaExistiam ? `${r.jaExistiam} empresa${r.jaExistiam>1?'s':''} já existia${r.jaExistiam>1?'m':''} (mantida${r.jaExistiam>1?'s':''} como estava${r.jaExistiam>1?'m':''} — não sobrescrevo parcelamento real)` : null,
     r.cotasNovas ? `${r.cotasNovas} cota${r.cotasNovas>1?'s':''} nova${r.cotasNovas>1?'s':''} criada${r.cotasNovas>1?'s':''}` : null,
+    r.vinculados ? `${r.vinculados} permuta${r.vinculados>1?'s':''} vinculada${r.vinculados>1?'s':''} automaticamente ao item de Custos (pelo texto da coluna de item)` : null,
   ].filter(Boolean);
+  const naoVinculados = (r.naoVinculados||[]);
   return `<div class="callout" style="margin-bottom:12px; border-color:var(--good); background:var(--good-soft, var(--surface-2)); color:var(--text);">
     <div style="display:flex; justify-content:space-between; align-items:flex-start; gap:10px;">
       <div>
         <strong>✓ Planilha aplicada no cenário Base</strong> (${r.totalLinhas} linha${r.totalLinhas>1?'s':''} lida${r.totalLinhas>1?'s':''})
         <ul style="margin:6px 0 0; padding-left:18px;">${itens.map(t=>`<li>${esc(t)}</li>`).join('')}</ul>
+        ${naoVinculados.length ? `<div class="hint" style="margin-top:8px; color:var(--warn);">⚠ ${naoVinculados.length} permuta${naoVinculados.length>1?'s':''} sem vínculo automático — vincule na mão (+ vincular custo, na linha da empresa em Patrocínios):
+          <ul style="margin:4px 0 0; padding-left:18px;">${naoVinculados.map(n=>`<li>${esc(n.empresa)} — "${esc(n.item)}"</li>`).join('')}</ul>
+        </div>` : ''}
       </div>
       <button class="btn small" data-action="patrociniosFecharResultado" title="Fechar este aviso">✕</button>
     </div>
@@ -5515,11 +5520,26 @@ ACTIONS.exportarPermutasExcel = async ()=>{
   XLSX.writeFile(wb, `patrocinios-permuta-${todayISO()}.xlsx`);
 };
 // Importar planilha de Patrocínios (mesmo formato do Exportar Excel: Cota | Empresa | Valor |
-// Permuta) — SÓ CRIA empresa que ainda não existe (por nome, dentro da cota certa), com 1 parcela
-// no valor informado (sem data ainda). Empresa que já existe NUNCA é sobrescrita — o parcelamento
+// Permuta, mais opcionalmente Previsão de pagamento | Data de pagamento | uma coluna "Qual item
+// em custo é a permuta"/"Item de custo"/"Custo vinculado" — qualquer cabeçalho que tenha "item" E
+// "custo" no nome) — SÓ CRIA empresa que ainda não existe (por nome, dentro da cota certa), com
+// 1 parcela no valor/datas informados. Empresa que já existe NUNCA é sobrescrita — o parcelamento
 // real já lançado (datas, pagamentos parciais) fica intocado; é por isso que não "atualiza" como
 // o import de Custos por categoria faz. Cota que não existe ainda é criada (igual + Adicionar
 // cota), sempre no cenário Base.
+// Quando a linha é permuta e tem a coluna de item preenchida, vincula automaticamente só se o
+// texto bater EXATAMENTE (ignorando maiúsculas/acentos) com a subcategoria de um único item de
+// Custos — de propósito SEM aproximação por substring: um texto tipo "outdoor para o evento"
+// poderia "achar" um item genérico chamado só "Outdoor" que é de outro fornecedor/categoria
+// totalmente diferente, vinculando errado uma permuta real sem a pessoa perceber. Texto que não
+// bate exato (ou "a detalhar") fica sem vínculo e entra em "não vinculados" pro usuário linkar na
+// mão (+ vincular custo, na tela) — prefere deixar pendente a vincular errado.
+function patrociniosAcharCustoPorTexto(texto){
+  const alvo = custoCategoriaNormTexto(texto);
+  if(!alvo || alvo==='a detalhar') return null;
+  const candidatos = state.custos.filter(c=> custoCategoriaNormTexto(c.subcategoria||'')===alvo);
+  return candidatos.length===1 ? candidatos[0] : null;
+}
 async function patrociniosProcessarArquivo(file){
   if(!state.ui.patrociniosImport) state.ui.patrociniosImport = {};
   const imp = state.ui.patrociniosImport;
@@ -5537,11 +5557,18 @@ async function patrociniosProcessarArquivo(file){
       imp.erro = 'Não encontrei as colunas "Cota" e "Empresa" — confira se a planilha segue o modelo exportado por "📊 Exportar Excel".';
       return;
     }
-    const header = linhasCru[headerIdx].map(custoCategoriaNormTexto);
-    const idx = {cota: header.indexOf('cota'), empresa: header.indexOf('empresa'), valor: header.indexOf('valor'), permuta: header.indexOf('permuta')};
+    const headerRaw = linhasCru[headerIdx];
+    const header = headerRaw.map(custoCategoriaNormTexto);
+    const idx = {
+      cota: header.indexOf('cota'), empresa: header.indexOf('empresa'), valor: header.indexOf('valor'), permuta: header.indexOf('permuta'),
+      dataPrevista: header.findIndex(h=> h.includes('previsao') && h.includes('pagamento')),
+      dataPagamento: header.indexOf('data de pagamento'),
+      custoItem: header.findIndex(h=> h.includes('item') && h.includes('custo')),
+    };
     const linhas = linhasCru.slice(headerIdx+1).filter(r=> r.some(c=>String(c==null?'':c).trim()!==''));
 
-    let criados=0, jaExistiam=0, cotasNovas=0;
+    let criados=0, jaExistiam=0, cotasNovas=0, vinculados=0;
+    const naoVinculados = [];
     const base = state.patrocinios.base;
     linhas.forEach(r=>{
       const cotaRaw = String(r[idx.cota]||'').trim();
@@ -5563,16 +5590,25 @@ async function patrociniosProcessarArquivo(file){
       const jaTem = tier.fechamentos.some(f=> custoCategoriaNormTexto(f.empresa||'')===empresaNorm);
       if(jaTem){ jaExistiam++; return; }
       const valor = planilhaParseNumero(r[idx.valor]);
+      const dataPrevista = idx.dataPrevista>=0 ? planilhaParseData(r[idx.dataPrevista]) : '';
+      const dataPagamento = idx.dataPagamento>=0 ? planilhaParseData(r[idx.dataPagamento]) : '';
       const ehPermuta = idx.permuta>=0 && /^(sim|s|true|1)$/.test(custoCategoriaNormTexto(r[idx.permuta]));
+      const custoItemTexto = idx.custoItem>=0 ? String(r[idx.custoItem]||'').trim() : '';
+      let coberturas = [];
+      if(ehPermuta && custoItemTexto){
+        const match = patrociniosAcharCustoPorTexto(custoItemTexto);
+        if(match){ coberturas = [{custoId: match.id, valor: null}]; vinculados++; }
+        else naoVinculados.push({empresa: empresaRaw, item: custoItemTexto});
+      }
       tier.fechamentos.push({
         id:uid(), empresa:empresaRaw, comprovantes:[],
-        parcelas: valor ? [{valor, dataPrevista:'', dataPagamento:''}] : [],
-        permuta: {ativo:ehPermuta, coberturas:[]},
+        parcelas: (valor||dataPrevista||dataPagamento) ? [{valor, dataPrevista, dataPagamento}] : [],
+        permuta: {ativo:ehPermuta, coberturas},
       });
       criados++;
     });
 
-    imp.resultado = {criados, jaExistiam, cotasNovas, totalLinhas: linhas.length};
+    imp.resultado = {criados, jaExistiam, cotasNovas, vinculados, naoVinculados, totalLinhas: linhas.length};
     saveState();
   } catch(err){
     imp.erro = 'Erro ao ler a planilha: ' + (err && err.message ? err.message : String(err));
