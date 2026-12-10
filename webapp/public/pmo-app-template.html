@@ -2763,6 +2763,110 @@ function capGiroFor(scen){
   MESES.forEach((_,m)=>{ acc += totalEnt[m]-totalSai[m]; acumulado.push(acc); });
   return Math.max(0, -Math.min(...acumulado));
 }
+// linha do tempo dia a dia: junta TODO movimento de caixa com data individual (custos, parcelas de
+// patrocínio, ativações, contribuições da Bateria, mesas da Feijoada) mais os totais sem data
+// própria (ingressos/itens vendidos/restituições, lançados no dia de hoje — mesma convenção de
+// entDatedAmountsForKey/custosDatedAmounts) em UMA lista ordenada por data, com saldo acumulado
+// corrido — complementa o gráfico mensal acima (que já soma tudo por mês) mostrando o detalhe
+// evento a evento, pra enxergar exatamente QUAL pagamento/recebimento deixa o caixa apertado.
+// "real" = dinheiro que já entrou/saiu de fato (tem data de pagamento); "previsto" = ainda vai
+// acontecer (contratado/com data esperada, mas sem pagamento confirmado) — mesmo critério do resto
+// do Fluxo de Caixa. Permuta nunca entra (não é caixa) — mesma exclusão de patrocinioDatedAmounts.
+function fluxoLinhaDoTempoEventos(scen){
+  const hoje = todayISO();
+  const eventos = [];
+  function add(data, tipo, real, valor, desc){
+    if(!data || !valor) return;
+    eventos.push({data, tipo, real, valor, desc});
+  }
+  computeCustosSummary().rows.forEach(r=>{
+    const label = `${r.grupo||'Custo'} — ${r.subcategoria||'Item'}`;
+    if(r.pago>0 && r.dataPagamento){
+      add(r.dataPagamento, 'saida', true, r.pago, label);
+    } else if(!r.dataPagamento && r.dataPrevista){
+      const restante = Math.max(0, (r.contratado||r.orcAprovado||0) - (r.coberturaPermuta||0));
+      if(restante>0) add(r.dataPrevista, 'saida', false, restante, label);
+    }
+  });
+  const restPago = Number(state.restituicoesPagas)||0;
+  if(restPago) add(hoje, 'saida', true, restPago, 'Restituições de caixa pagas (total até hoje)');
+
+  (state.patrocinios[scen]||[]).forEach(t=> (t.fechamentos||[]).forEach(f=>{
+    if(f.permuta && f.permuta.ativo) return;
+    (f.parcelas||[]).forEach(p=>{
+      const valor = Number(p.valor)||0;
+      if(!valor) return;
+      const label = `Patrocínio — ${f.empresa||'(sem nome)'} (${t.cota||'cota'})`;
+      if(p.dataPagamento) add(p.dataPagamento, 'entrada', true, valor, label);
+      else if(p.dataPrevista) add(p.dataPrevista, 'entrada', false, valor, label);
+    });
+  }));
+
+  (((state.entradas[scen]||{}).bebidas)||[]).filter(b=>b.tipo==='ativacao').forEach(b=>{
+    (b.parcelas||[]).forEach(p=>{
+      const valor = Number(p.valor)||0;
+      if(!valor) return;
+      const label = `Ativação — ${b.nome||'Item'}`;
+      if(p.dataPagamento) add(p.dataPagamento, 'entrada', true, valor, label);
+      else if(p.dataPrevista) add(p.dataPrevista, 'entrada', false, valor, label);
+    });
+  });
+
+  if(PROJECT_ID==='bateria-piquinzada'){
+    (state.contribuintesBateria||[]).forEach(p=> (p.parcelas||[]).forEach(pc=>{
+      const valor = Number(pc.valor)||0;
+      if(!valor) return;
+      const label = `Contribuição — ${p.nome||'Integrante'}`;
+      if(pc.dataPagamento) add(pc.dataPagamento, 'entrada', true, valor, label);
+      else if(pc.dataPrevista) add(pc.dataPrevista, 'entrada', false, valor, label);
+    }));
+  }
+
+  if(PROJECT_ID==='feijoada-bloco'){
+    (state.mesasFeijoada||[]).forEach(m=>{
+      const valor = Number(m.valorPago)||0;
+      if(valor && m.dataPagamento) add(m.dataPagamento, 'entrada', true, valor, `Mesa ${m.numero}${m.reservadoPor?' — '+m.reservadoPor:''}`);
+    });
+  }
+
+  if(PROJECT_ID!=='bateria-piquinzada'){
+    const recebido = PROJECT_ID==='feijoada-bloco' ? (Number(state.venda && state.venda.valorRecebidoLote1)||0) : (Number(state.venda && state.venda.valorRecebido)||0);
+    if(recebido) add(hoje, 'entrada', true, recebido, 'Ingressos recebidos (total até hoje)');
+  }
+  const fat = itensVendidosSummary().faturamentoTotal;
+  if(fat) add(hoje, 'entrada', true, fat, 'Itens vendidos (faturamento até hoje)');
+
+  eventos.sort((a,b)=> a.data<b.data ? -1 : a.data>b.data ? 1 : (a.tipo===b.tipo ? 0 : a.tipo==='entrada'?-1:1));
+  let saldo = Number(state.fluxo.saldoInicial)||0;
+  return eventos.map(e=>{
+    saldo += e.tipo==='entrada' ? e.valor : -e.valor;
+    return Object.assign({}, e, {saldoApos: saldo});
+  });
+}
+function linhaDoTempoCaixaTable(scen){
+  const eventos = fluxoLinhaDoTempoEventos(scen);
+  if(!eventos.length) return '<div class="hint">Nenhum custo ou receita com data lançada ainda — lance datas em Custos (Data prevista/Data de pagamento) e em Patrocínios (parcelas) pra essa linha do tempo aparecer.</div>';
+  const hoje = todayISO();
+  let hojeMarcado = false;
+  const linhas = eventos.map(e=>{
+    let marcador = '';
+    if(!hojeMarcado && e.data>=hoje){ marcador = `<tr><td colspan="5" style="text-align:center; font-weight:700; background:var(--surface-2);">📍 Hoje — ${fmtDataBR(hoje)}</td></tr>`; hojeMarcado = true; }
+    const passado = e.data < hoje || e.real;
+    return `${marcador}<tr style="${passado?'opacity:.72;':''}">
+      <td class="mono">${fmtDataBR(e.data)}</td>
+      <td>${esc(e.desc)}</td>
+      <td>${e.real?'Realizado':'Previsto'}</td>
+      <td class="num mono" style="color:${e.tipo==='entrada'?'var(--good)':'var(--bad)'}">${e.tipo==='entrada'?'+':'-'}${fmtCur2(e.valor)}</td>
+      <td class="num mono" style="font-weight:700; color:${e.saldoApos>=0?'var(--good)':'var(--bad)'}">${fmtCur2(e.saldoApos)}</td>
+    </tr>`;
+  }).join('') + (hojeMarcado ? '' : `<tr><td colspan="5" style="text-align:center; font-weight:700; background:var(--surface-2);">📍 Hoje — ${fmtDataBR(hoje)}</td></tr>`);
+  return `<div class="tablewrap" style="max-height:480px;">
+    <table>
+      <thead><tr><th>Data</th><th>Descrição</th><th>Situação</th><th class="num">Valor</th><th class="num">Saldo acumulado</th></tr></thead>
+      <tbody>${linhas}</tbody>
+    </table>
+  </div>`;
+}
 
 function riskScore(r){ return r.prob*r.impacto; }
 function riskLevel(score){ if(score>=16) return 'Crítico'; if(score>=10) return 'Alto'; if(score>=5) return 'Moderado'; return 'Baixo'; }
@@ -4160,15 +4264,20 @@ function readonlyRow(label, value){
 // resumo depois de importar a planilha de Patrocínios (ver patrociniosProcessarArquivo)
 function patrociniosImportResultPanel(r){
   const itens = [
-    r.criados ? `${r.criados} empresa${r.criados>1?'s':''} nova${r.criados>1?'s':''} criada${r.criados>1?'s':''} (com 1 parcela no valor informado, sem data ainda)` : null,
+    r.criados ? `${r.criados} empresa${r.criados>1?'s':''} nova${r.criados>1?'s':''} criada${r.criados>1?'s':''} (com 1 parcela no valor/datas informados)` : null,
     r.jaExistiam ? `${r.jaExistiam} empresa${r.jaExistiam>1?'s':''} já existia${r.jaExistiam>1?'m':''} (mantida${r.jaExistiam>1?'s':''} como estava${r.jaExistiam>1?'m':''} — não sobrescrevo parcelamento real)` : null,
     r.cotasNovas ? `${r.cotasNovas} cota${r.cotasNovas>1?'s':''} nova${r.cotasNovas>1?'s':''} criada${r.cotasNovas>1?'s':''}` : null,
+    r.vinculados ? `${r.vinculados} permuta${r.vinculados>1?'s':''} vinculada${r.vinculados>1?'s':''} automaticamente ao item de Custos (pelo texto da coluna de item)` : null,
   ].filter(Boolean);
+  const naoVinculados = (r.naoVinculados||[]);
   return `<div class="callout" style="margin-bottom:12px; border-color:var(--good); background:var(--good-soft, var(--surface-2)); color:var(--text);">
     <div style="display:flex; justify-content:space-between; align-items:flex-start; gap:10px;">
       <div>
         <strong>✓ Planilha aplicada no cenário Base</strong> (${r.totalLinhas} linha${r.totalLinhas>1?'s':''} lida${r.totalLinhas>1?'s':''})
         <ul style="margin:6px 0 0; padding-left:18px;">${itens.map(t=>`<li>${esc(t)}</li>`).join('')}</ul>
+        ${naoVinculados.length ? `<div class="hint" style="margin-top:8px; color:var(--warn);">⚠ ${naoVinculados.length} permuta${naoVinculados.length>1?'s':''} sem vínculo automático — vincule na mão (+ vincular custo, na linha da empresa em Patrocínios):
+          <ul style="margin:4px 0 0; padding-left:18px;">${naoVinculados.map(n=>`<li>${esc(n.empresa)} — "${esc(n.item)}"</li>`).join('')}</ul>
+        </div>` : ''}
       </div>
       <button class="btn small" data-action="patrociniosFecharResultado" title="Fechar este aviso">✕</button>
     </div>
@@ -5515,11 +5624,26 @@ ACTIONS.exportarPermutasExcel = async ()=>{
   XLSX.writeFile(wb, `patrocinios-permuta-${todayISO()}.xlsx`);
 };
 // Importar planilha de Patrocínios (mesmo formato do Exportar Excel: Cota | Empresa | Valor |
-// Permuta) — SÓ CRIA empresa que ainda não existe (por nome, dentro da cota certa), com 1 parcela
-// no valor informado (sem data ainda). Empresa que já existe NUNCA é sobrescrita — o parcelamento
+// Permuta, mais opcionalmente Previsão de pagamento | Data de pagamento | uma coluna "Qual item
+// em custo é a permuta"/"Item de custo"/"Custo vinculado" — qualquer cabeçalho que tenha "item" E
+// "custo" no nome) — SÓ CRIA empresa que ainda não existe (por nome, dentro da cota certa), com
+// 1 parcela no valor/datas informados. Empresa que já existe NUNCA é sobrescrita — o parcelamento
 // real já lançado (datas, pagamentos parciais) fica intocado; é por isso que não "atualiza" como
 // o import de Custos por categoria faz. Cota que não existe ainda é criada (igual + Adicionar
 // cota), sempre no cenário Base.
+// Quando a linha é permuta e tem a coluna de item preenchida, vincula automaticamente só se o
+// texto bater EXATAMENTE (ignorando maiúsculas/acentos) com a subcategoria de um único item de
+// Custos — de propósito SEM aproximação por substring: um texto tipo "outdoor para o evento"
+// poderia "achar" um item genérico chamado só "Outdoor" que é de outro fornecedor/categoria
+// totalmente diferente, vinculando errado uma permuta real sem a pessoa perceber. Texto que não
+// bate exato (ou "a detalhar") fica sem vínculo e entra em "não vinculados" pro usuário linkar na
+// mão (+ vincular custo, na tela) — prefere deixar pendente a vincular errado.
+function patrociniosAcharCustoPorTexto(texto){
+  const alvo = custoCategoriaNormTexto(texto);
+  if(!alvo || alvo==='a detalhar') return null;
+  const candidatos = state.custos.filter(c=> custoCategoriaNormTexto(c.subcategoria||'')===alvo);
+  return candidatos.length===1 ? candidatos[0] : null;
+}
 async function patrociniosProcessarArquivo(file){
   if(!state.ui.patrociniosImport) state.ui.patrociniosImport = {};
   const imp = state.ui.patrociniosImport;
@@ -5537,11 +5661,18 @@ async function patrociniosProcessarArquivo(file){
       imp.erro = 'Não encontrei as colunas "Cota" e "Empresa" — confira se a planilha segue o modelo exportado por "📊 Exportar Excel".';
       return;
     }
-    const header = linhasCru[headerIdx].map(custoCategoriaNormTexto);
-    const idx = {cota: header.indexOf('cota'), empresa: header.indexOf('empresa'), valor: header.indexOf('valor'), permuta: header.indexOf('permuta')};
+    const headerRaw = linhasCru[headerIdx];
+    const header = headerRaw.map(custoCategoriaNormTexto);
+    const idx = {
+      cota: header.indexOf('cota'), empresa: header.indexOf('empresa'), valor: header.indexOf('valor'), permuta: header.indexOf('permuta'),
+      dataPrevista: header.findIndex(h=> h.includes('previsao') && h.includes('pagamento')),
+      dataPagamento: header.indexOf('data de pagamento'),
+      custoItem: header.findIndex(h=> h.includes('item') && h.includes('custo')),
+    };
     const linhas = linhasCru.slice(headerIdx+1).filter(r=> r.some(c=>String(c==null?'':c).trim()!==''));
 
-    let criados=0, jaExistiam=0, cotasNovas=0;
+    let criados=0, jaExistiam=0, cotasNovas=0, vinculados=0;
+    const naoVinculados = [];
     const base = state.patrocinios.base;
     linhas.forEach(r=>{
       const cotaRaw = String(r[idx.cota]||'').trim();
@@ -5563,16 +5694,25 @@ async function patrociniosProcessarArquivo(file){
       const jaTem = tier.fechamentos.some(f=> custoCategoriaNormTexto(f.empresa||'')===empresaNorm);
       if(jaTem){ jaExistiam++; return; }
       const valor = planilhaParseNumero(r[idx.valor]);
+      const dataPrevista = idx.dataPrevista>=0 ? planilhaParseData(r[idx.dataPrevista]) : '';
+      const dataPagamento = idx.dataPagamento>=0 ? planilhaParseData(r[idx.dataPagamento]) : '';
       const ehPermuta = idx.permuta>=0 && /^(sim|s|true|1)$/.test(custoCategoriaNormTexto(r[idx.permuta]));
+      const custoItemTexto = idx.custoItem>=0 ? String(r[idx.custoItem]||'').trim() : '';
+      let coberturas = [];
+      if(ehPermuta && custoItemTexto){
+        const match = patrociniosAcharCustoPorTexto(custoItemTexto);
+        if(match){ coberturas = [{custoId: match.id, valor: null}]; vinculados++; }
+        else naoVinculados.push({empresa: empresaRaw, item: custoItemTexto});
+      }
       tier.fechamentos.push({
         id:uid(), empresa:empresaRaw, comprovantes:[],
-        parcelas: valor ? [{valor, dataPrevista:'', dataPagamento:''}] : [],
-        permuta: {ativo:ehPermuta, coberturas:[]},
+        parcelas: (valor||dataPrevista||dataPagamento) ? [{valor, dataPrevista, dataPagamento}] : [],
+        permuta: {ativo:ehPermuta, coberturas},
       });
       criados++;
     });
 
-    imp.resultado = {criados, jaExistiam, cotasNovas, totalLinhas: linhas.length};
+    imp.resultado = {criados, jaExistiam, cotasNovas, vinculados, naoVinculados, totalLinhas: linhas.length};
     saveState();
   } catch(err){
     imp.erro = 'Erro ao ler a planilha: ' + (err && err.message ? err.message : String(err));
@@ -6868,6 +7008,12 @@ VIEWS.fluxo = function(){
     ${pctMonthTable('Linha', FC_ENT_LABELS, FC_ENT_KEYS, 'fluxo.pctEnt', entDated, entPrevisto, entReal, entAnnualArr)}
     <h2 style="margin-top:20px;">Saídas <span class="hint">% do total anual em cada mês</span></h2>
     ${pctMonthTable('Linha', FC_SAI_LABELS, FC_SAI_KEYS, 'fluxo.pctSai', saiDated, saiPrevisto, saiReal, saiAnnualArr)}
+  </div>
+
+  <div class="section">
+    <h2>📅 Linha do tempo de caixa ${infoIcon('Todo custo e toda receita que já tem uma data (prevista ou de pagamento/recebimento) em UMA lista corrida, do mais antigo pro mais novo, com o saldo de caixa acumulado depois de cada um — pra ver exatamente qual pagamento ou recebimento deixa o caixa apertado, e em que dia. "Realizado" = já aconteceu de verdade; "Previsto" = contratado/esperado mas ainda sem confirmação. Itens sem data individual (ingressos, itens vendidos, restituições) entram como um total só no dia de hoje. Permuta nunca entra aqui — não é dinheiro de caixa.')}</h2>
+    <div class="hint" style="margin-bottom:8px;">Parte do mesmo cenário selecionado acima (${SCEN_LABEL[scen]}) e do mesmo "Saldo inicial" usado no gráfico abaixo.</div>
+    ${linhaDoTempoCaixaTable(scen)}
   </div>
 
   <div class="section">
