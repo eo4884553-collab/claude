@@ -2763,6 +2763,110 @@ function capGiroFor(scen){
   MESES.forEach((_,m)=>{ acc += totalEnt[m]-totalSai[m]; acumulado.push(acc); });
   return Math.max(0, -Math.min(...acumulado));
 }
+// linha do tempo dia a dia: junta TODO movimento de caixa com data individual (custos, parcelas de
+// patrocínio, ativações, contribuições da Bateria, mesas da Feijoada) mais os totais sem data
+// própria (ingressos/itens vendidos/restituições, lançados no dia de hoje — mesma convenção de
+// entDatedAmountsForKey/custosDatedAmounts) em UMA lista ordenada por data, com saldo acumulado
+// corrido — complementa o gráfico mensal acima (que já soma tudo por mês) mostrando o detalhe
+// evento a evento, pra enxergar exatamente QUAL pagamento/recebimento deixa o caixa apertado.
+// "real" = dinheiro que já entrou/saiu de fato (tem data de pagamento); "previsto" = ainda vai
+// acontecer (contratado/com data esperada, mas sem pagamento confirmado) — mesmo critério do resto
+// do Fluxo de Caixa. Permuta nunca entra (não é caixa) — mesma exclusão de patrocinioDatedAmounts.
+function fluxoLinhaDoTempoEventos(scen){
+  const hoje = todayISO();
+  const eventos = [];
+  function add(data, tipo, real, valor, desc){
+    if(!data || !valor) return;
+    eventos.push({data, tipo, real, valor, desc});
+  }
+  computeCustosSummary().rows.forEach(r=>{
+    const label = `${r.grupo||'Custo'} — ${r.subcategoria||'Item'}`;
+    if(r.pago>0 && r.dataPagamento){
+      add(r.dataPagamento, 'saida', true, r.pago, label);
+    } else if(!r.dataPagamento && r.dataPrevista){
+      const restante = Math.max(0, (r.contratado||r.orcAprovado||0) - (r.coberturaPermuta||0));
+      if(restante>0) add(r.dataPrevista, 'saida', false, restante, label);
+    }
+  });
+  const restPago = Number(state.restituicoesPagas)||0;
+  if(restPago) add(hoje, 'saida', true, restPago, 'Restituições de caixa pagas (total até hoje)');
+
+  (state.patrocinios[scen]||[]).forEach(t=> (t.fechamentos||[]).forEach(f=>{
+    if(f.permuta && f.permuta.ativo) return;
+    (f.parcelas||[]).forEach(p=>{
+      const valor = Number(p.valor)||0;
+      if(!valor) return;
+      const label = `Patrocínio — ${f.empresa||'(sem nome)'} (${t.cota||'cota'})`;
+      if(p.dataPagamento) add(p.dataPagamento, 'entrada', true, valor, label);
+      else if(p.dataPrevista) add(p.dataPrevista, 'entrada', false, valor, label);
+    });
+  }));
+
+  (((state.entradas[scen]||{}).bebidas)||[]).filter(b=>b.tipo==='ativacao').forEach(b=>{
+    (b.parcelas||[]).forEach(p=>{
+      const valor = Number(p.valor)||0;
+      if(!valor) return;
+      const label = `Ativação — ${b.nome||'Item'}`;
+      if(p.dataPagamento) add(p.dataPagamento, 'entrada', true, valor, label);
+      else if(p.dataPrevista) add(p.dataPrevista, 'entrada', false, valor, label);
+    });
+  });
+
+  if(PROJECT_ID==='bateria-piquinzada'){
+    (state.contribuintesBateria||[]).forEach(p=> (p.parcelas||[]).forEach(pc=>{
+      const valor = Number(pc.valor)||0;
+      if(!valor) return;
+      const label = `Contribuição — ${p.nome||'Integrante'}`;
+      if(pc.dataPagamento) add(pc.dataPagamento, 'entrada', true, valor, label);
+      else if(pc.dataPrevista) add(pc.dataPrevista, 'entrada', false, valor, label);
+    }));
+  }
+
+  if(PROJECT_ID==='feijoada-bloco'){
+    (state.mesasFeijoada||[]).forEach(m=>{
+      const valor = Number(m.valorPago)||0;
+      if(valor && m.dataPagamento) add(m.dataPagamento, 'entrada', true, valor, `Mesa ${m.numero}${m.reservadoPor?' — '+m.reservadoPor:''}`);
+    });
+  }
+
+  if(PROJECT_ID!=='bateria-piquinzada'){
+    const recebido = PROJECT_ID==='feijoada-bloco' ? (Number(state.venda && state.venda.valorRecebidoLote1)||0) : (Number(state.venda && state.venda.valorRecebido)||0);
+    if(recebido) add(hoje, 'entrada', true, recebido, 'Ingressos recebidos (total até hoje)');
+  }
+  const fat = itensVendidosSummary().faturamentoTotal;
+  if(fat) add(hoje, 'entrada', true, fat, 'Itens vendidos (faturamento até hoje)');
+
+  eventos.sort((a,b)=> a.data<b.data ? -1 : a.data>b.data ? 1 : (a.tipo===b.tipo ? 0 : a.tipo==='entrada'?-1:1));
+  let saldo = Number(state.fluxo.saldoInicial)||0;
+  return eventos.map(e=>{
+    saldo += e.tipo==='entrada' ? e.valor : -e.valor;
+    return Object.assign({}, e, {saldoApos: saldo});
+  });
+}
+function linhaDoTempoCaixaTable(scen){
+  const eventos = fluxoLinhaDoTempoEventos(scen);
+  if(!eventos.length) return '<div class="hint">Nenhum custo ou receita com data lançada ainda — lance datas em Custos (Data prevista/Data de pagamento) e em Patrocínios (parcelas) pra essa linha do tempo aparecer.</div>';
+  const hoje = todayISO();
+  let hojeMarcado = false;
+  const linhas = eventos.map(e=>{
+    let marcador = '';
+    if(!hojeMarcado && e.data>=hoje){ marcador = `<tr><td colspan="5" style="text-align:center; font-weight:700; background:var(--surface-2);">📍 Hoje — ${fmtDataBR(hoje)}</td></tr>`; hojeMarcado = true; }
+    const passado = e.data < hoje || e.real;
+    return `${marcador}<tr style="${passado?'opacity:.72;':''}">
+      <td class="mono">${fmtDataBR(e.data)}</td>
+      <td>${esc(e.desc)}</td>
+      <td>${e.real?'Realizado':'Previsto'}</td>
+      <td class="num mono" style="color:${e.tipo==='entrada'?'var(--good)':'var(--bad)'}">${e.tipo==='entrada'?'+':'-'}${fmtCur2(e.valor)}</td>
+      <td class="num mono" style="font-weight:700; color:${e.saldoApos>=0?'var(--good)':'var(--bad)'}">${fmtCur2(e.saldoApos)}</td>
+    </tr>`;
+  }).join('') + (hojeMarcado ? '' : `<tr><td colspan="5" style="text-align:center; font-weight:700; background:var(--surface-2);">📍 Hoje — ${fmtDataBR(hoje)}</td></tr>`);
+  return `<div class="tablewrap" style="max-height:480px;">
+    <table>
+      <thead><tr><th>Data</th><th>Descrição</th><th>Situação</th><th class="num">Valor</th><th class="num">Saldo acumulado</th></tr></thead>
+      <tbody>${linhas}</tbody>
+    </table>
+  </div>`;
+}
 
 function riskScore(r){ return r.prob*r.impacto; }
 function riskLevel(score){ if(score>=16) return 'Crítico'; if(score>=10) return 'Alto'; if(score>=5) return 'Moderado'; return 'Baixo'; }
@@ -6904,6 +7008,12 @@ VIEWS.fluxo = function(){
     ${pctMonthTable('Linha', FC_ENT_LABELS, FC_ENT_KEYS, 'fluxo.pctEnt', entDated, entPrevisto, entReal, entAnnualArr)}
     <h2 style="margin-top:20px;">Saídas <span class="hint">% do total anual em cada mês</span></h2>
     ${pctMonthTable('Linha', FC_SAI_LABELS, FC_SAI_KEYS, 'fluxo.pctSai', saiDated, saiPrevisto, saiReal, saiAnnualArr)}
+  </div>
+
+  <div class="section">
+    <h2>📅 Linha do tempo de caixa ${infoIcon('Todo custo e toda receita que já tem uma data (prevista ou de pagamento/recebimento) em UMA lista corrida, do mais antigo pro mais novo, com o saldo de caixa acumulado depois de cada um — pra ver exatamente qual pagamento ou recebimento deixa o caixa apertado, e em que dia. "Realizado" = já aconteceu de verdade; "Previsto" = contratado/esperado mas ainda sem confirmação. Itens sem data individual (ingressos, itens vendidos, restituições) entram como um total só no dia de hoje. Permuta nunca entra aqui — não é dinheiro de caixa.')}</h2>
+    <div class="hint" style="margin-bottom:8px;">Parte do mesmo cenário selecionado acima (${SCEN_LABEL[scen]}) e do mesmo "Saldo inicial" usado no gráfico abaixo.</div>
+    ${linhaDoTempoCaixaTable(scen)}
   </div>
 
   <div class="section">
