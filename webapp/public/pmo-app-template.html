@@ -2406,7 +2406,11 @@ function custosDatedAmounts(fcKey, custosRows, kind){
       if(mes!=null) out.push({mes, valor:r.pago});
     } else if(!r.dataPagamento && r.dataPrevista){
       if(kind==='real') return;
-      const valor = r.contratado || r.orcAprovado || 0;
+      // desconta o que já está coberto por permuta (ver computeCustosSummary/coberturaPermuta) —
+      // senão um item 100% coberto por permuta (ex.: Gerador, pago "em espécie" por um patrocinador)
+      // aparecia inteiro como saída de CAIXA prevista no Fluxo de Caixa, inflando o capital de giro
+      // necessário e o alerta de caixa negativo com um valor que nunca vai sair do caixa de verdade.
+      const valor = Math.max(0, (r.contratado || r.orcAprovado || 0) - (r.coberturaPermuta||0));
       if(valor){ const mes = monthIndexForDate(r.dataPrevista); if(mes!=null) out.push({mes, valor}); }
     }
   });
@@ -3093,7 +3097,7 @@ function onEnterCommit(e){
 // acoes que so navegam a tela (nao alteram dados do projeto) — continuam liberadas em modo convidado
 // reserva de mesa é a UNICA area do app onde convidado tambem grava de verdade (ver schema.sql,
 // secao 11) — por isso essas acoes de mesa entram aqui, mesmo nao sendo "so navegacao"
-const READONLY_SAFE_ACTIONS = new Set(['setEntradasSection', 'selectMesa', 'closeMesaPanel', 'mesaZoom', 'openMesa3d', 'closeMesa3d', 'mesa3dZoom', 'claimMesa', 'saveMyMesa', 'cancelMyMesa', 'addPessoaMesaForm', 'rmPessoaMesaForm', 'savePagamentoMesa', 'attachComprovanteMesaPagamento', 'viewComprovanteMesaPagamento', 'rmComprovanteMesaPagamento', 'moverMesa', 'openSaldoHistorico', 'closeSaldoHistorico', 'setSaldoHistoricoFiltro', 'openMesasLista', 'closeMesasLista', 'mesaListaAbrirMesa', 'mesaListaVerComprovante', 'mesaListaAnexarComprovante', 'openScenarioBreakdown', 'closeScenarioBreakdown', 'openRitmistasLista', 'closeRitmistasLista', 'imprimirLupa', 'openPrevisoesCaixa', 'closePrevisoesCaixa', 'abrirLupaNumero', 'fecharLupaNumero']);
+const READONLY_SAFE_ACTIONS = new Set(['setEntradasSection', 'selectMesa', 'closeMesaPanel', 'mesaZoom', 'openMesa3d', 'closeMesa3d', 'mesa3dZoom', 'claimMesa', 'saveMyMesa', 'cancelMyMesa', 'addPessoaMesaForm', 'rmPessoaMesaForm', 'savePagamentoMesa', 'attachComprovanteMesaPagamento', 'viewComprovanteMesaPagamento', 'rmComprovanteMesaPagamento', 'moverMesa', 'openSaldoHistorico', 'closeSaldoHistorico', 'setSaldoHistoricoFiltro', 'openMesasLista', 'closeMesasLista', 'mesaListaAbrirMesa', 'mesaListaVerComprovante', 'mesaListaAnexarComprovante', 'openScenarioBreakdown', 'closeScenarioBreakdown', 'openRitmistasLista', 'closeRitmistasLista', 'imprimirLupa', 'openPrevisoesCaixa', 'closePrevisoesCaixa', 'abrirLupaNumero', 'fecharLupaNumero', 'toggleCustoFiltro', 'limparCustoFiltro']);
 function onAction(e){
   const el = e.currentTarget || e.target.closest('[data-action]');
   const [action, ...args] = el.dataset.action.split(':');
@@ -5916,11 +5920,31 @@ function permutaCell(cs, scen, i, fi, f){
 const CUSTO_STATUS = ['Não iniciado','Em cotação','Contratado','Pago Parcial','Pago Total','Cancelado'];
 // itens de custo com data prevista já vencida e ainda sem pagamento — mesmo alerta "hora de
 // pagar" que existe em Patrocínios, pro lado das saídas
+// "atrasado" = ainda falta dinheiro de verdade sair do caixa (r.saldo > 0, que já desconta o que
+// foi coberto por permuta — ver computeCustosSummary). Item 100% coberto por permuta (saldo <= 0,
+// mesmo com contratado/orçamento aprovado alto) nunca aparece aqui: não tem nada de dinheiro
+// pendente pra pagar, só falta "pagar" em permuta, que não é caixa.
 function custosAtrasados(rows){
   const hoje = todayISO();
-  return rows.filter(r=> !r.dataPagamento && r.dataPrevista && r.dataPrevista<hoje && (Number(r.contratado)||Number(r.orcAprovado)))
-    .map(r=>({subcategoria:r.subcategoria, fornecedor:r.fornecedor, valor:Number(r.contratado)||Number(r.orcAprovado)||0, dataPrevista:r.dataPrevista, dias:daysBetween(r.dataPrevista, hoje)}))
+  return rows.filter(r=> !r.dataPagamento && r.dataPrevista && r.dataPrevista<hoje && r.saldo>0)
+    .map(r=>({subcategoria:r.subcategoria, fornecedor:r.fornecedor, valor:r.saldo, dataPrevista:r.dataPrevista, dias:daysBetween(r.dataPrevista, hoje)}))
     .sort((a,b)=> b.dias-a.dias);
+}
+// true = linha passa no filtro (deve ficar visível). Os KPIs/BAC/AC/etc. do topo da aba sempre
+// somam TODAS as linhas de cs.rows, filtradas ou não — o filtro só esconde linhas da TABELA, pra
+// facilitar achar o que falta preencher, sem mudar nenhum número calculado.
+function custoRowPassaFiltro(r, f){
+  if(f.ocultarZerados && !r.contratado && !r.pago) return false;
+  if(f.ocultarSemDataPrevista && !r.dataPrevista) return false;
+  if(f.ocultarSemDataPagamento && !r.dataPagamento) return false;
+  if(f.grupo && r.grupo!==f.grupo) return false;
+  if(f.status && r.status!==f.status) return false;
+  if(f.busca){
+    const alvo = custoCategoriaNormTexto(f.busca);
+    const hay = custoCategoriaNormTexto(`${r.subcategoria||''} ${r.fornecedor||''}`);
+    if(!hay.includes(alvo)) return false;
+  }
+  return true;
 }
 VIEWS.custos = function(){
   const cs = computeCustosSummary();
@@ -5928,17 +5952,24 @@ VIEWS.custos = function(){
   const selected = state.ui.custosSelected;
   const selectedIds = Object.keys(selected).filter(id=>selected[id] && cs.rows.some(r=>r.id===id));
   const allSelected = cs.rows.length>0 && cs.rows.every(r=>selected[r.id]);
+  if(!state.ui.custosFiltro) state.ui.custosFiltro = {ocultarZerados:false, ocultarSemDataPrevista:false, ocultarSemDataPagamento:false, grupo:'', status:'', busca:''};
+  const filtro = state.ui.custosFiltro;
+  const filtroAtivo = filtro.ocultarZerados || filtro.ocultarSemDataPrevista || filtro.ocultarSemDataPagamento || filtro.grupo || filtro.status || filtro.busca;
+  const rowsVisiveis = cs.rows.filter(r=> custoRowPassaFiltro(r, filtro));
+  const gruposExistentes = Array.from(new Set(cs.rows.map(r=>r.grupo)));
   // agrupa as linhas por categoria (r.grupo), preservando a ORDEM em que cada grupo apareceu pela
   // primeira vez em state.custos — sem isso, um item adicionado depois no meio do uso (ex.: "+
   // Adicionar item" numa categoria já existente, ou uma ativação sincronizada automaticamente via
   // syncAtivacaoCustos) ficava sempre no FIM do array, e o cabeçalho da categoria era desenhado de
   // novo ali (comparação com a linha anterior), duplicando a categoria em vez de juntar com o
   // resto — fazendo itens novos ficarem fáceis de não ver, lá embaixo da tabela.
+  // usa rowsVisiveis (já filtradas) pra montar os grupos — um grupo sem nenhuma linha visível
+  // depois do filtro simplesmente não aparece, em vez de mostrar um cabeçalho vazio.
   const groupOrder = [];
   const byGroup = new Map();
-  cs.rows.forEach((r,i)=>{
+  rowsVisiveis.forEach((r,i)=>{
     if(!byGroup.has(r.grupo)){ byGroup.set(r.grupo, []); groupOrder.push(r.grupo); }
-    byGroup.get(r.grupo).push({r,i});
+    byGroup.get(r.grupo).push({r,i: cs.rows.indexOf(r)});
   });
   const rowHtml = (r,i)=>{
     const comprovantes = r.comprovantes||[];
@@ -6002,6 +6033,23 @@ VIEWS.custos = function(){
     ${lupaKpi('VAC — variação (BAC−EAC)', 'custos_vac', fmtCur(cs.vac), {style:`color:${cs.vac>=0?'var(--good)':'var(--bad)'}`})}
     ${lupaKpi('% comprometido', 'custos_pct_comprom', fmtPct(cs.pctComprom))}
     ${lupaKpi('% pago', 'custos_pct_pago', fmtPct(cs.pctPago))}
+  </div>
+
+  <div class="card" style="padding:12px 16px; margin-bottom:12px; display:flex; flex-wrap:wrap; align-items:center; gap:10px;">
+    <strong style="font-size:12.5px; white-space:nowrap;">🔎 Filtrar ${infoIcon('Esconde linhas da tabela abaixo pra facilitar achar o que falta preencher — não muda nenhum dos números do topo (BAC/AC/EAC/etc.), que sempre somam TODOS os itens.')}</strong>
+    <label style="display:flex; align-items:center; gap:5px; font-size:12px; cursor:pointer; white-space:nowrap;"><input type="checkbox" data-action="toggleCustoFiltro:ocultarZerados" ${filtro.ocultarZerados?'checked':''}> Ocultar valores zerados</label>
+    <label style="display:flex; align-items:center; gap:5px; font-size:12px; cursor:pointer; white-space:nowrap;"><input type="checkbox" data-action="toggleCustoFiltro:ocultarSemDataPrevista" ${filtro.ocultarSemDataPrevista?'checked':''}> Ocultar sem Data prevista</label>
+    <label style="display:flex; align-items:center; gap:5px; font-size:12px; cursor:pointer; white-space:nowrap;"><input type="checkbox" data-action="toggleCustoFiltro:ocultarSemDataPagamento" ${filtro.ocultarSemDataPagamento?'checked':''}> Ocultar sem Data de pagamento</label>
+    <select data-bind="ui.custosFiltro.grupo" style="font-size:12px;">
+      <option value="">Todos os grupos</option>
+      ${gruposExistentes.map(g=>`<option value="${esc(g)}" ${g===filtro.grupo?'selected':''}>${esc(g)}</option>`).join('')}
+    </select>
+    <select data-bind="ui.custosFiltro.status" style="font-size:12px;">
+      <option value="">Todos os status</option>
+      ${CUSTO_STATUS.map(s=>`<option value="${esc(s)}" ${s===filtro.status?'selected':''}>${esc(s)}</option>`).join('')}
+    </select>
+    <input type="text" data-bind="ui.custosFiltro.busca" value="${esc(filtro.busca)}" placeholder="Buscar item/fornecedor…" style="font-size:12px; width:180px;">
+    <span class="hint">mostrando ${rowsVisiveis.length} de ${cs.rows.length} ${filtroAtivo ? `<button class="btn small" data-action="limparCustoFiltro" style="margin-left:6px;">Limpar filtro</button>` : ''}</span>
   </div>
 
   <div class="card" style="padding:12px 16px; margin-bottom:12px; display:flex; flex-wrap:wrap; align-items:center; gap:10px;">
@@ -6087,6 +6135,17 @@ ACTIONS.toggleCustoSelectAll = ()=>{
   const allIds = state.custos.map(c=>c.id);
   const allSelected = allIds.length>0 && allIds.every(id=> state.ui.custosSelected && state.ui.custosSelected[id]);
   state.ui.custosSelected = allSelected ? {} : allIds.reduce((acc,id)=>(acc[id]=true,acc),{});
+  render();
+};
+// filtro da tabela de Custos (ver custoRowPassaFiltro) — é só preferência de visualização, igual
+// custosSelected acima: nunca chama saveState, só re-renderiza.
+ACTIONS.toggleCustoFiltro = (campo)=>{
+  if(!state.ui.custosFiltro) state.ui.custosFiltro = {ocultarZerados:false, ocultarSemDataPrevista:false, ocultarSemDataPagamento:false, grupo:'', status:'', busca:''};
+  state.ui.custosFiltro[campo] = !state.ui.custosFiltro[campo];
+  render();
+};
+ACTIONS.limparCustoFiltro = ()=>{
+  state.ui.custosFiltro = {ocultarZerados:false, ocultarSemDataPrevista:false, ocultarSemDataPagamento:false, grupo:'', status:'', busca:''};
   render();
 };
 ACTIONS.applyCustoBulkDate = (field)=>{
