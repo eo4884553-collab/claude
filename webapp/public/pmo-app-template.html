@@ -196,19 +196,15 @@ tfoot td{font-weight:700; border-top:1px solid var(--border); border-bottom:none
 @media (max-width:1000px){.grid3{grid-template-columns:1fr;} .grid2{grid-template-columns:1fr;}}
 
 .costitems{display:flex; flex-direction:column; gap:6px;}
-.costitem-row{display:flex; align-items:center; gap:8px;}
-.costitem-row .costitem-name{flex:1 1 auto; min-width:0;}
-.costitem-row .costitem-val{flex:0 0 132px; text-align:right;}
-.costitem-row .costitem-lock{flex:0 0 auto; padding:2px 6px; font-size:13px; color:var(--text-faint); cursor:default;}
 .costitem-row-op{display:grid; grid-template-columns:1fr 90px 120px 120px 26px; gap:8px; align-items:center;}
 .costitem-row-op .costitem-val{width:100%; text-align:right;}
 .costitem-row-op .costitem-total{text-align:right; font-weight:700; color:var(--accent-strong);}
+.costitem-row-op .costitem-lock{text-align:center; padding:2px 0; font-size:13px; color:var(--text-faint); cursor:default;}
 .costitem-head{font-size:10.5px; text-transform:uppercase; letter-spacing:.05em; color:var(--text-faint); padding:0 0 2px;}
 .costitem-head span:nth-child(2), .costitem-head span:nth-child(3), .costitem-head span:nth-child(4){text-align:right;}
 @media (max-width:640px){.costitem-row-op{grid-template-columns:1fr; }}
 .costitem-row[draggable="true"]{cursor:grab;}
 .costitem-row[draggable="true"]:active{cursor:grabbing;}
-.costitem-drag-handle{flex:0 0 auto; color:var(--text-faint); font-size:13px; cursor:grab; user-select:none; padding:0 2px;}
 .costitem-row.dragging{opacity:.35;}
 .costgroup-card{transition:outline-color .12s, background-color .12s;}
 .costgroup-card.drag-over{outline:2px dashed var(--accent-strong); outline-offset:-4px; background:var(--accent-soft, var(--surface-2));}
@@ -315,7 +311,7 @@ button.mesa-btn.selected{outline:3px solid var(--accent); outline-offset:2px;}
   body.printing-costgroups #view > *:not(.print-costgroups-area){display:none!important;}
   body.printing-costgroups .print-costgroups-area{display:block!important;}
   body.printing-costgroups .print-costgroups-area .print-only-header{display:block!important;}
-  body.printing-costgroups .costitem-drag-handle, body.printing-costgroups .costitem-row .rm{display:none!important;}
+  body.printing-costgroups .costitem-row .rm{display:none!important;}
   body.printing-costgroups .print-costgroups-area input{border:none!important; background:transparent!important; color:#000!important;}
 }
 /* mesma ideia acima, pra "Patrocínios" — ver ACTIONS.imprimirPatrocinios e patrociniosPrintArea() */
@@ -451,14 +447,15 @@ const SCEN_DESC = {
 const $ = (sel, el) => (el||document).querySelector(sel);
 const $$ = (sel, el) => Array.from((el||document).querySelectorAll(sel));
 const sum = arr => arr.reduce((a,b)=>a+(Number(b)||0),0);
-const sumObj = obj => sum(Object.values(obj));
-// itens da categoria Operação guardam {qty, unitCost} (para custo por pessoa); os demais grupos
-// de custo continuam um numero simples — esta funcao le o total em qualquer um dos dois formatos
+// um item de Custo por categoria (qualquer grupo) pode guardar {qty, unitCost} (pra ver o custo
+// unitário × quantidade, ex.: 15 seguranças × R$200) OU um numero simples direto (lançamento
+// antigo, ou quem nunca precisou abrir em quantidade/unitário) — esta funcao le o total em
+// qualquer um dos dois formatos, sempre.
 function opItemTotal(item){
   if(item && typeof item==='object') return (Number(item.qty)||0)*(Number(item.unitCost)||0);
   return Number(item)||0;
 }
-const sumOperacao = obj => sum(Object.values(obj).map(opItemTotal));
+const sumGroupItems = obj => sum(Object.values(obj).map(opItemTotal));
 const clamp = (v,lo,hi) => Math.max(lo,Math.min(hi,v));
 const fmtCur = v => (isFinite(v)?v:0).toLocaleString('pt-BR',{style:'currency',currency:'BRL',maximumFractionDigits:0});
 const fmtCur2 = v => (isFinite(v)?v:0).toLocaleString('pt-BR',{style:'currency',currency:'BRL',maximumFractionDigits:2});
@@ -1791,11 +1788,10 @@ function computeAtivacoes(scen){
   return {confirmado, pipeline, esperado, nominal, nItens: items.length};
 }
 // total de um item do catalogo de Custos por categoria (Entradas PMO > Custos por categoria) —
-// mesma leitura que costGroupBlock/computeCustosSummary ja fazem: Operacao guarda {qty,unitCost}
-// (total = qty*unitCost), os demais grupos guardam so um numero
+// mesma leitura que costGroupBlock/computeCustosSummary ja fazem (ver opItemTotal: {qty,unitCost}
+// ou numero simples, qualquer grupo)
 function custoCategoriaItemTotal(scen, groupKey, itemKey){
-  const raw = getPath(state.entradas[scen], [groupKey, itemKey]);
-  return groupKey==='operacao' ? opItemTotal(raw) : (Number(raw)||0);
+  return opItemTotal(getPath(state.entradas[scen], [groupKey, itemKey]));
 }
 // lista achatada de todo item de Custos por categoria disponivel pra vincular como mao de obra de
 // uma bebida/ativacao (ver bebidaCalc) — usada pra montar o <select> da coluna "Mão de obra/unid."
@@ -1887,15 +1883,15 @@ function computeCustoGroups(scen){
   // abate, do total de cada grupo, o quanto já é coberto por permuta (mesmo princípio de sempre:
   // permuta não é caixa de verdade, então não deveria pesar no Custo total do cenário/Dashboard,
   // mesmo que o item esteja normalmente lançado em Entradas PMO) — nunca deixa o grupo negativo.
-  const subAtracoes = Math.max(0, sumObj(e.atracoes) - (permutaPorGrupo.atracoes||0)),
-        subEstrutura = Math.max(0, sumObj(e.estrutura) - (permutaPorGrupo.estrutura||0)),
-        subOperacao = Math.max(0, sumOperacao(e.operacao) - (permutaPorGrupo.operacao||0)),
-        subMarketing = Math.max(0, sumObj(e.marketing) - (permutaPorGrupo.marketing||0)),
-        subLogistica = Math.max(0, sumObj(e.logistica) - (permutaPorGrupo.logistica||0));
+  const subAtracoes = Math.max(0, sumGroupItems(e.atracoes) - (permutaPorGrupo.atracoes||0)),
+        subEstrutura = Math.max(0, sumGroupItems(e.estrutura) - (permutaPorGrupo.estrutura||0)),
+        subOperacao = Math.max(0, sumGroupItems(e.operacao) - (permutaPorGrupo.operacao||0)),
+        subMarketing = Math.max(0, sumGroupItems(e.marketing) - (permutaPorGrupo.marketing||0)),
+        subLogistica = Math.max(0, sumGroupItems(e.logistica) - (permutaPorGrupo.logistica||0));
   // categorias extras criadas pelo usuario (alem das 5 padrao) somam juntas aqui — cada uma
   // continua com seu proprio total na tela, so entram somadas no custo total do cenario
   const extraGroups = (state.costGroups||[]).filter(g=> !FIXED_COST_GROUP_KEYS.includes(g.key));
-  const subExtra = sum(extraGroups.map(g=> Math.max(0, sumObj(e[g.key]||{}) - (permutaPorGrupo[g.key]||0))));
+  const subExtra = sum(extraGroups.map(g=> Math.max(0, sumGroupItems(e[g.key]||{}) - (permutaPorGrupo[g.key]||0))));
   // custo direto "fixo": nao inclui taxa sobre ingressos nem open bar (ver computeScenario)
   const custoDiretos = subAtracoes+subEstrutura+subOperacao+subMarketing+subLogistica+subExtra+e.outros.despesasAdm;
   return {subAtracoes, subEstrutura, subOperacao, subMarketing, subLogistica, subExtra, extraGroups, custoDiretos};
@@ -2017,9 +2013,7 @@ function custoValorBaseParaPermuta(c){
   if(!c) return 0;
   const contratado = Number(c.valorContratado)||0;
   if(contratado>0) return contratado;
-  const orcInicial = c.computed ? computedCostValue(c)
-    : c.path[0]==='operacao' ? opItemTotal(getPath(state.entradas.base, c.path))
-    : (getPath(state.entradas.base, c.path) ?? 0);
+  const orcInicial = c.computed ? computedCostValue(c) : opItemTotal(getPath(state.entradas.base, c.path));
   const orcAprovado = (c.orcamentoAprovado==null) ? orcInicial : Number(c.orcamentoAprovado);
   return orcAprovado||0;
 }
@@ -2070,16 +2064,13 @@ function permutaCoberturaPorGrupo(){
 }
 // "Qtd. comprada" EFETIVA de um item de Custos: o valor digitado na mão (c.qtdComprada), ou, se
 // a pessoa nunca editou esse campo (ainda null/undefined), a quantidade sugerida que segue
-// acompanhando Entradas PMO > Custo por categoria automaticamente (só o grupo Operação tem esse
-// campo) — mesma regra de computeCustosSummary() abaixo, extraída pra cá pra poder ser reaproveitada
+// acompanhando Entradas PMO > Custo por categoria automaticamente (qualquer grupo) — mesma regra
+// de computeCustosSummary() abaixo, extraída pra cá pra poder ser reaproveitada
 // sem precisar passar pela lista toda (ver custosItensVendidosPlanejadoTotal, que não pode chamar
 // computeCustosSummary() por causa da recursão com computeScenario — ver nota lá).
 function custosQtdCompradaEfetiva(c){
-  let qtdCompradaSugerida = null;
-  if(c.path[0]==='operacao'){
-    const rawOp = getPath(state.entradas.base, c.path);
-    qtdCompradaSugerida = (rawOp && typeof rawOp==='object') ? (Number(rawOp.qty)||0) : (rawOp!=null ? 1 : 0);
-  }
+  const raw = getPath(state.entradas.base, c.path);
+  const qtdCompradaSugerida = (raw && typeof raw==='object') ? (Number(raw.qty)||0) : (raw!=null ? 1 : 0);
   return (c.qtdComprada==null) ? (qtdCompradaSugerida||0) : (Number(c.qtdComprada)||0);
 }
 function computeCustosSummary(){
@@ -2091,9 +2082,7 @@ function computeCustosSummary(){
     // item de bebida (ver migrateState) não tem um "orçamento inicial" real em Entradas PMO pra
     // puxar — o path não aponta pra uma chave real de state.entradas.base.marketing — fica 0,
     // igual a um item novo de custo sem orçamento (??0 cobre qualquer path que não resolva a nada)
-    const orcInicial = c.computed ? computedCostValue(c)
-      : c.path[0]==='operacao' ? opItemTotal(getPath(state.entradas.base, c.path))
-      : (getPath(state.entradas.base, c.path) ?? 0);
+    const orcInicial = c.computed ? computedCostValue(c) : opItemTotal(getPath(state.entradas.base, c.path));
     const orcAprovado = (c.orcamentoAprovado==null) ? orcInicial : Number(c.orcamentoAprovado);
     const contratado = Number(c.valorContratado)||0;
     const pago = Number(c.valorPago)||0;
@@ -2103,7 +2092,7 @@ function computeCustosSummary(){
     // melhor estimativa de custo mesmo antes de pago 100%); custoAlocado só cobra o que foi de
     // fato vendido (qtdVendida), deixando estoque parado fora da margem realizada
     // "Qtd. comprada" começa puxando a Quantidade já lançada em Entradas PMO > Custo por categoria
-    // (só o grupo Operação tem esse campo) — segue ACOMPANHANDO essa quantidade automaticamente
+    // (qualquer grupo) — segue ACOMPANHANDO essa quantidade automaticamente
     // enquanto a pessoa nunca editar o campo aqui (c.qtdComprada ainda null/undefined). No momento
     // em que a pessoa digita um valor aqui (mesmo que igual ao sugerido), ele vira fixo/manual e
     // para de seguir Entradas PMO — é o "se for diferente, editável pra eu editar" pedido.
@@ -3191,13 +3180,14 @@ function aplicaVariacaoPct(valor, pct){ return Math.round((Number(valor)||0)*(1+
 function aplicaVariacaoFracaoPct(valor, pct){ return Math.round((Number(valor)||0)*(1+pct)*10000)/10000; }
 function aplicaVariacaoEntradas(copia, pct){
   if(copia.conversaoPct!=null) copia.conversaoPct = Math.max(0, aplicaVariacaoFracaoPct(copia.conversaoPct, pct));
-  ['atracoes','estrutura','marketing','logistica'].forEach(gk=>{
-    Object.keys(copia[gk]||{}).forEach(k=>{ copia[gk][k] = aplicaVariacaoPct(copia[gk][k], pct); });
-  });
-  Object.keys(copia.operacao||{}).forEach(k=>{
-    const item = copia.operacao[k];
-    if(item && typeof item==='object') item.unitCost = aplicaVariacaoPct(item.unitCost, pct);
-    else copia.operacao[k] = aplicaVariacaoPct(item, pct);
+  // todo grupo de custo pode guardar {qty,unitCost} (varia só o unitCost — a quantidade é física,
+  // não premissa de cenário) ou um número simples legado (varia o valor direto)
+  ['atracoes','estrutura','operacao','marketing','logistica'].forEach(gk=>{
+    Object.keys(copia[gk]||{}).forEach(k=>{
+      const item = copia[gk][k];
+      if(item && typeof item==='object') item.unitCost = aplicaVariacaoPct(item.unitCost, pct);
+      else copia[gk][k] = aplicaVariacaoPct(item, pct);
+    });
   });
   return copia;
 }
@@ -3641,7 +3631,7 @@ function scenarioBreakdownLightbox(){
     total = c.custoTotal + totalPermutasBd;
   } else {
     titulo = `Custo total — ${SCEN_LABEL[scen]}`;
-    const extraRows = (c.extraGroups||[]).map(g=> [g.label, sumObj(e[g.key]||{}), 'categoria de custo extra, cadastrada em Entradas PMO']);
+    const extraRows = (c.extraGroups||[]).map(g=> [g.label, sumGroupItems(e[g.key]||{}), 'categoria de custo extra, cadastrada em Entradas PMO']);
     linhas = [
       ['Atrações', c.subAtracoes, `inclui o cachê principal (${fmtCur(c.cachePrincipal)})`],
       ['Estrutura', c.subEstrutura, null],
@@ -4287,52 +4277,44 @@ function patrociniosImportResultPanel(r){
     </div>
   </div>`;
 }
+// todo item de Custo por categoria (qualquer grupo) tem 3 colunas: Quantidade × Custo unitário =
+// Total (ver opItemTotal) — dá pra ver o custo por pessoa/unidade de qualquer linha, não só
+// Operação (ex.: 12 seguranças × R$200, 3 carros de som × R$1.500). Lançamento antigo que só tinha
+// um número direto continua funcionando normal: na primeira vez que a linha é desenhada aqui, vira
+// {qty:1, unitCost:<o número que já estava>} — mesmo total de sempre, só editável em quantidade/
+// unitário a partir de agora.
 function costItemRow(scen, groupKey, idx, item){
   const locked = (PROTECTED_COST_KEYS[groupKey]||[]).includes(item.key);
+  const key = item.key;
+  const raw = state.entradas[scen][groupKey][key];
+  const obj = (raw && typeof raw==='object') ? raw : {qty:1, unitCost:Number(raw)||0};
+  const total = opItemTotal(obj);
   const nameId = mkId(`itemCatalog.${groupKey}.${idx}.label`);
-  const valPath = `entradas.${scen}.${groupKey}.${item.key}`;
-  const val = state.entradas[scen][groupKey][item.key] ?? 0;
   // draggable="true" + data-drag-item habilita "arrastar e soltar" pra mover o item pra outra
   // categoria (ver costGroupBlock/wireCostDragDrop) — item travado por fórmula não pode ser movido
-  const dragAttrs = locked ? '' : ` draggable="true" data-drag-item="${groupKey}:${item.key}"`;
-  const handle = locked ? '' : `<span class="costitem-drag-handle" title="Arraste pra mover pra outra categoria">⠿</span>`;
-  return `<div class="costitem-row"${dragAttrs}>
-    ${handle}
+  const dragAttrs = locked ? '' : ` draggable="true" data-drag-item="${groupKey}:${key}"`;
+  return `<div class="costitem-row costitem-row-op"${dragAttrs}>
     <input id="${nameId}" type="text" class="costitem-name" data-bind="itemCatalog.${groupKey}.${idx}.label" value="${esc(item.label)}">
-    ${tblInput(valPath, val, {type:'number', cls:'costitem-val'})}
+    ${tblInput(`entradas.${scen}.${groupKey}.${key}.qty`, obj.qty, {type:'number', cls:'costitem-val', step:'1'})}
+    ${tblInput(`entradas.${scen}.${groupKey}.${key}.unitCost`, obj.unitCost, {type:'number', cls:'costitem-val'})}
+    <span class="costitem-total mono">${fmtCur(total)}</span>
     ${locked
       ? `<span class="costitem-lock" title="Item usado pelas fórmulas do modelo — não pode ser removido nem movido">🔒</span>`
       : `<button class="rm" data-action="rmCostItem:${groupKey}:${idx}" data-confirm="Confirmar ✕" title="Remover item (clique 2x para confirmar)">✕</button>`}
   </div>`;
 }
-// Operação tem 3 colunas (quantidade x custo unitário = total) para dar o custo por pessoa de cada linha
-function costItemRowOperacao(scen, idx, item){
-  const key = item.key;
-  const raw = state.entradas[scen].operacao[key];
-  const obj = (raw && typeof raw==='object') ? raw : {qty:1, unitCost:Number(raw)||0};
-  const total = opItemTotal(obj);
-  const nameId = mkId(`itemCatalog.operacao.${idx}.label`);
-  return `<div class="costitem-row costitem-row-op" draggable="true" data-drag-item="operacao:${key}">
-    <input id="${nameId}" type="text" class="costitem-name" data-bind="itemCatalog.operacao.${idx}.label" value="${esc(item.label)}">
-    ${tblInput(`entradas.${scen}.operacao.${key}.qty`, obj.qty, {type:'number', cls:'costitem-val', step:'1'})}
-    ${tblInput(`entradas.${scen}.operacao.${key}.unitCost`, obj.unitCost, {type:'number', cls:'costitem-val'})}
-    <span class="costitem-total mono">${fmtCur(total)}</span>
-    <button class="rm" data-action="rmCostItem:operacao:${idx}" data-confirm="Confirmar ✕" title="Remover item (clique 2x para confirmar)">✕</button>
-  </div>`;
-}
 function costGroupBlock(scen, group){
   const catalog = state.itemCatalog[group.key] || [];
-  const isOp = group.key==='operacao';
-  const total = isOp ? sumOperacao(state.entradas[scen].operacao) : sumObj(state.entradas[scen][group.key]||{});
-  const header = isOp ? `<div class="costitem-row costitem-row-op costitem-head">
+  const total = sumGroupItems(state.entradas[scen][group.key]||{});
+  const header = `<div class="costitem-row costitem-row-op costitem-head">
       <span>Item</span><span>Quantidade</span><span>Custo unitário</span><span>Total</span><span></span>
-    </div>` : '';
-  const rows = catalog.map((item,idx)=> isOp ? costItemRowOperacao(scen,idx,item) : costItemRow(scen, group.key, idx, item)).join('');
+    </div>`;
+  const rows = catalog.map((item,idx)=> costItemRow(scen, group.key, idx, item)).join('');
   const gIdx = state.costGroups.findIndex(g=>g.key===group.key);
   const nameId = mkId(`costGroups.${gIdx}.label`);
   // data-drop-group marca esse card como alvo de "soltar" um item arrastado de outra categoria
-  // (ver wireCostDragDrop) — o valor lançado em cada cenário migra junto (convertendo o formato de
-  // Operação, que guarda {qty,unitCost}, pra/de número simples das demais categorias)
+  // (ver wireCostDragDrop) — o valor lançado em cada cenário migra junto, sem precisar converter
+  // formato nenhum (todo grupo guarda {qty,unitCost} ou número simples do mesmo jeito agora)
   const isFixed = FIXED_COST_GROUP_KEYS.includes(group.key);
   const rmGroupBtn = isFixed ? '' : (catalog.length
     ? `<button class="rm" disabled title="Mova ou remova todos os itens desta categoria antes de poder excluí-la">✕</button>`
@@ -4484,7 +4466,7 @@ VIEWS.entradas = function(){
   } else if(sec==='custos'){
     const printHeader = `<div class="print-only-header"><h2 style="margin:0 0 4px;">Custos por categoria — ${esc(SCEN_LABEL[scen])}</h2><div class="hint">Gerado em ${esc(new Date().toLocaleString('pt-BR'))}</div></div>`;
     const imp = state.ui.custoCategoriaImport || {};
-    body = `<div class="hint" style="margin-bottom:12px;">Clique no nome de uma categoria ou de um item para renomeá-lo, use "+ Adicionar item" para criar uma nova linha, ou ✕ para excluir — vale para os 3 cenários e não altera nenhum valor já lançado nos demais itens. Pra mover um item pra outra categoria, arraste pelo ⠿ e solte no card da categoria de destino — o valor lançado nos 3 cenários e o lançamento em Custos migram junto, nada se perde.</div>
+    body = `<div class="hint" style="margin-bottom:12px;">Clique no nome de uma categoria ou de um item para renomeá-lo, use "+ Adicionar item" para criar uma nova linha, ou ✕ para excluir — vale para os 3 cenários e não altera nenhum valor já lançado nos demais itens. Pra mover um item pra outra categoria, arraste a linha e solte no card da categoria de destino — o valor lançado nos 3 cenários e o lançamento em Custos migram junto, nada se perde.</div>
       <div style="display:flex; gap:8px; margin-bottom:12px; flex-wrap:wrap;">
         <button class="btn small" data-action="imprimirCustoCategoria" title="Abre a impressão/PDF só com as categorias e valores, sem os botões de edição">🖨️ Exportar PDF</button>
         <button class="btn small" data-action="exportarCustoCategoriaExcel:${scen}" title="Baixa uma planilha .xlsx com todas as categorias e itens deste cenário">📊 Exportar Excel</button>
@@ -4536,30 +4518,23 @@ VIEWS.entradas = function(){
   ${body}`;
 };
 ACTIONS.setEntradasSection = (id)=>{ state.ui.entradasSection = id; saveState(); render(); };
-// Exportar Excel de "Custos por categoria" — 1 linha por item (Operação mostra Quantidade e Custo
-// unitário separados, igual a tela; as demais categorias só têm um valor direto, então Quantidade
-// fica em branco e Valor unitário = Total) + 1 linha de subtotal por categoria + 1 linha de total
-// geral no final. Reaproveita ensureXlsxLib() (mesma lib já usada pra IMPORTAR planilha de Custos).
+// Exportar Excel de "Custos por categoria" — 1 linha por item com Quantidade e Custo unitário
+// separados (igual a tela, pra qualquer categoria) + 1 linha de subtotal por categoria + 1 linha
+// de total geral no final. Reaproveita ensureXlsxLib() (mesma lib já usada pra IMPORTAR planilha
+// de Custos).
 ACTIONS.exportarCustoCategoriaExcel = async (scen)=>{
   const XLSX = await ensureXlsxLib();
   const aoa = [['Categoria','Item','Quantidade','Valor unitário','Total']];
   let grandTotal = 0;
   (state.costGroups||[]).forEach(g=>{
     const catalog = state.itemCatalog[g.key]||[];
-    const isOp = g.key==='operacao';
     let subtotal = 0;
     catalog.forEach(item=>{
-      if(isOp){
-        const raw = state.entradas[scen].operacao[item.key];
-        const obj = (raw && typeof raw==='object') ? raw : {qty:1, unitCost:Number(raw)||0};
-        const total = opItemTotal(obj);
-        aoa.push([g.label, item.label, Number(obj.qty)||0, Number(obj.unitCost)||0, total]);
-        subtotal += total;
-      } else {
-        const val = Number(state.entradas[scen][g.key][item.key])||0;
-        aoa.push([g.label, item.label, '', val, val]);
-        subtotal += val;
-      }
+      const raw = state.entradas[scen][g.key][item.key];
+      const obj = (raw && typeof raw==='object') ? raw : {qty:1, unitCost:Number(raw)||0};
+      const total = opItemTotal(obj);
+      aoa.push([g.label, item.label, Number(obj.qty)||0, Number(obj.unitCost)||0, total]);
+      subtotal += total;
     });
     aoa.push(['', '', '', `Total ${g.label}`, subtotal]);
     grandTotal += subtotal;
@@ -4677,7 +4652,7 @@ ACTIONS.addCostItem = (groupKey)=>{
   if(!group) return;
   const key = 'item_'+uid();
   state.itemCatalog[groupKey].push({key, label:'Novo item'});
-  SCEN.forEach(s=>{ state.entradas[s][groupKey][key] = (groupKey==='operacao') ? {qty:1, unitCost:0} : 0; });
+  SCEN.forEach(s=>{ state.entradas[s][groupKey][key] = {qty:1, unitCost:0}; });
   state.custos.push({
     id:uid(), grupo:group.label, path:[groupKey,key], subcategoria:'Novo item', computed:false,
     fornecedor:'', descricao:'',
@@ -4699,10 +4674,8 @@ ACTIONS.rmCostItem = (groupKey, idx)=>{
 };
 // move um item de custo de uma categoria pra outra (arrastar e soltar em Entradas PMO › Custo por
 // categoria, ver wireCostDragDrop) — leva junto o valor lançado nos 3 cenários e o lançamento
-// espelhado em Custos (path/grupo), sem perder nada do que já foi preenchido. Operação guarda o
-// valor como {qty,unitCost} (as demais categorias guardam um número simples), então a conversão
-// acontece nos dois sentidos: saindo de Operação vira o TOTAL (qty×unitCost) virando número; entrando
-// em Operação vira {qty:1, unitCost:<valor>}.
+// espelhado em Custos (path/grupo), sem perder nada do que já foi preenchido. Todo grupo guarda o
+// valor do mesmo jeito ({qty,unitCost} ou número simples legado), então não precisa converter nada.
 ACTIONS.moveCostItem = (fromGroupKey, itemKey, toGroupKey)=>{
   if(!fromGroupKey || !toGroupKey || fromGroupKey===toGroupKey) return;
   if((PROTECTED_COST_KEYS[fromGroupKey]||[]).includes(itemKey)) return; // defesa extra — UI já não deixa arrastar
@@ -4719,14 +4692,7 @@ ACTIONS.moveCostItem = (fromGroupKey, itemKey, toGroupKey)=>{
     const e = state.entradas[s];
     if(!e[toGroupKey]) e[toGroupKey] = {};
     let val = e[fromGroupKey] ? e[fromGroupKey][itemKey] : undefined;
-    if(fromGroupKey==='operacao'){
-      const obj = (val && typeof val==='object') ? val : {qty:1, unitCost:Number(val)||0};
-      val = toGroupKey==='operacao' ? obj : opItemTotal(obj);
-    } else if(toGroupKey==='operacao'){
-      val = {qty:1, unitCost:Number(val)||0};
-    } else if(val==null){
-      val = 0;
-    }
+    if(val==null) val = 0;
     if(e[fromGroupKey]) delete e[fromGroupKey][itemKey];
     e[toGroupKey][itemKey] = val;
   });
@@ -4825,7 +4791,6 @@ async function custoCategoriaProcessarArquivo(file){
       if(categoriaNorm==='open bar') tocouOpenBar = true;
 
       const catalog = state.itemCatalog[group.key] || (state.itemCatalog[group.key]=[]);
-      const isOp = group.key==='operacao';
       const itemNorm = custoCategoriaNormTexto(itemRaw);
       let itemDef = catalog.find(it=> custoCategoriaNormTexto(it.label)===itemNorm);
 
@@ -4846,10 +4811,14 @@ async function custoCategoriaProcessarArquivo(file){
         catalog.push(itemDef);
       }
       if(!state.entradas.base[group.key]) state.entradas.base[group.key] = {};
-      if(isOp){
+      // se a linha traz Quantidade e/ou Valor unitário preenchidos, guarda os dois separados
+      // (qualquer categoria); senão (planilha só com a coluna Total, ex. formato antigo) guarda
+      // um número simples direto, igual sempre funcionou
+      const temQtdOuUnit = (idx.qtd>=0 && String(r[idx.qtd]==null?'':r[idx.qtd]).trim()!=='') || (idx.valorUnit>=0 && String(r[idx.valorUnit]==null?'':r[idx.valorUnit]).trim()!=='');
+      if(temQtdOuUnit){
         const qty = planilhaParseNumero(r[idx.qtd]) || 1;
-        const unitCost = planilhaParseNumero(r[idx.valorUnit]);
-        state.entradas.base.operacao[itemDef.key] = {qty, unitCost};
+        const unitCost = idx.valorUnit>=0 ? planilhaParseNumero(r[idx.valorUnit]) : planilhaParseNumero(r[idx.total]);
+        state.entradas.base[group.key][itemDef.key] = {qty, unitCost};
       } else {
         state.entradas.base[group.key][itemDef.key] = planilhaParseNumero(r[idx.total]);
       }
@@ -6257,10 +6226,7 @@ ACTIONS.planilhaLancarLinha = (idx)=>{
     row.grupo = group.label;
     row.obs = (row.obs ? row.obs+' | ' : '') + 'Lançado a partir de planilha importada.';
     const planejado = Number(linha.valorContratado)||0;
-    if(planejado){
-      if(groupKey==='operacao') state.entradas.base.operacao[itemKey] = {qty:1, unitCost:planejado};
-      else state.entradas.base[groupKey][itemKey] = planejado;
-    }
+    if(planejado) state.entradas.base[groupKey][itemKey] = {qty:1, unitCost:planejado};
   }
   row.valorContratado = (Number(row.valorContratado)||0) + (Number(linha.valorContratado)||0);
   row.valorPago = (Number(row.valorPago)||0) + (Number(linha.valorPago)||0);
