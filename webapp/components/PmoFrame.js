@@ -167,11 +167,11 @@ export default function PmoFrame({ auth, project, onChangeProject }) {
             const path = `${project.id}/${d.domain}/${d.itemId}/${Date.now()}_${Math.random().toString(36).slice(2)}.${ext}`;
             const { error } = await supabase.storage.from('comprovantes').upload(path, file);
             iframeRef.current?.contentWindow?.postMessage({
-              type: 'piquinzada:upload-comprovante-result', domain: d.domain, itemId: d.itemId,
+              type: 'piquinzada:upload-comprovante-result', domain: d.domain, itemId: d.itemId, scen: d.scen,
               ok: !error, path: error ? null : path,
             }, '*');
           } catch (_) {
-            iframeRef.current?.contentWindow?.postMessage({ type: 'piquinzada:upload-comprovante-result', domain: d.domain, itemId: d.itemId, ok: false }, '*');
+            iframeRef.current?.contentWindow?.postMessage({ type: 'piquinzada:upload-comprovante-result', domain: d.domain, itemId: d.itemId, scen: d.scen, ok: false }, '*');
           }
         })();
       }
