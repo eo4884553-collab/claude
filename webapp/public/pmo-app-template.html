@@ -822,9 +822,9 @@ if(HOSTED){
 // ponte de comprovantes (anexar/ver) com o app hospedado — o iframe nao tem acesso direto ao
 // Supabase Storage (nem credenciais), entao pede pro pai fazer o upload/abrir o link assinado.
 // File e um objeto clonavel via postMessage, entao da pra mandar o arquivo escolhido direto.
-function requestComprovanteUpload(domain, itemId, file){
+function requestComprovanteUpload(domain, itemId, file, scen){
   if(!HOSTED || typeof window==='undefined') return;
-  window.parent.postMessage({type:'piquinzada:upload-comprovante', domain, itemId, file}, '*');
+  window.parent.postMessage({type:'piquinzada:upload-comprovante', domain, itemId, file, scen}, '*');
 }
 function requestComprovanteView(path){
   if(!HOSTED || typeof window==='undefined') return;
@@ -839,7 +839,7 @@ if(HOSTED){
       if(row && d.ok){ if(!row.comprovantes) row.comprovantes=[]; row.comprovantes.push(d.path); saveState(); render(); }
       else if(!d.ok){ markSaveStatus('error'); }
     } else if(d.domain==='patrocinios'){
-      const f = findFechamento(d.itemId);
+      const f = findFechamento(d.itemId, d.scen);
       if(f && d.ok){ if(!f.comprovantes) f.comprovantes=[]; f.comprovantes.push(d.path); saveState(); render(); }
       else if(!d.ok){ markSaveStatus('error'); }
     }
@@ -1464,6 +1464,28 @@ function migrateState(){
       });
     });
   });
+  // "Replicar cenário" (Patrocínios) clona os fechamentos com o MESMO id pros outros cenários —
+  // até aqui, anexar/ver/remover comprovante procurava o fechamento em TODOS os cenários e ficava
+  // com o último que batesse o id (não necessariamente o cenário que a pessoa estava vendo), então
+  // um comprovante anexado podia ir parar na cópia errada e "sumir" da tela. Agora que anexar já
+  // guarda o cenário certo (ver ACTIONS.attachComprovantePatrocinio), isso só recupera o que já
+  // tinha sido anexado assim antes da correção: sincroniza os comprovantes entre todas as cópias do
+  // mesmo fechamento (mesmo id em cenários diferentes), pra aparecer em qualquer cenário que a
+  // pessoa esteja vendo.
+  {
+    const copiasPorId = new Map();
+    SCEN.forEach(s=> (state.patrocinios[s]||[]).forEach(t=> (t.fechamentos||[]).forEach(f=>{
+      if(!copiasPorId.has(f.id)) copiasPorId.set(f.id, []);
+      copiasPorId.get(f.id).push(f);
+    })));
+    copiasPorId.forEach(copias=>{
+      if(copias.length<2) return;
+      const todos = [];
+      copias.forEach(f=> (f.comprovantes||[]).forEach(p=>{ if(!todos.includes(p)) todos.push(p); }));
+      if(!todos.length) return;
+      copias.forEach(f=>{ f.comprovantes = todos.slice(); });
+    });
+  }
   // comprovantes de pagamento por item de custo — agora é uma LISTA (item pode ter varios
   // pagamentos parciais, cada um com seu proprio comprovante). Linhas salvas antes disso tem
   // o campo antigo "comprovantePath" (um so arquivo) — migra pra dentro da lista nova.
@@ -5414,12 +5436,12 @@ VIEWS.patrocinios = function(){
       const p = f.permuta || {ativo:false, coberturas:[]};
       const comprovantes = f.comprovantes||[];
       const comprovantesList = comprovantes.map((path,ci)=>`<span style="display:flex; align-items:center; gap:3px;">
-          <button class="btn small" data-action="viewComprovantePatrocinio:${f.id}:${ci}" title="Ver comprovante ${ci+1}">📎 Ver ${comprovantes.length>1?ci+1:''}</button>
-          <button class="rm" data-action="rmComprovantePatrocinio:${f.id}:${ci}" title="Remover este anexo">✕</button>
+          <button class="btn small" data-action="viewComprovantePatrocinio:${scen}:${f.id}:${ci}" title="Ver comprovante ${ci+1}">📎 Ver ${comprovantes.length>1?ci+1:''}</button>
+          <button class="rm" data-action="rmComprovantePatrocinio:${scen}:${f.id}:${ci}" title="Remover este anexo">✕</button>
         </span>`).join('');
       const comprovanteCell = `<div style="display:flex; flex-direction:column; gap:4px; align-items:flex-start;">
           ${comprovantesList}
-          <button class="btn small" data-action="attachComprovantePatrocinio:${f.id}" title="Anexar comprovante de pagamento">+ Anexar</button>
+          <button class="btn small" data-action="attachComprovantePatrocinio:${scen}:${f.id}" title="Anexar comprovante de pagamento">+ Anexar</button>
         </div>`;
       const fRow = `<tr>
         <td>${tblInput(`patrocinios.${scen}.${i}.fechamentos.${fi}.empresa`, f.empresa, {width:'160px'})}</td>
@@ -5795,17 +5817,21 @@ ACTIONS.rmPermutaCobertura = (scen,i,fi,custoId)=>{
   f.permuta.coberturas = (f.permuta.coberturas||[]).filter(c=>c.custoId!==custoId);
   saveState(); render();
 };
-// acha um fechamento (empresa que fechou uma cota) pelo id, em qualquer cenário/cota — usado pelos
+// acha um fechamento (empresa que fechou uma cota) pelo id, DENTRO DE UM CENÁRIO — usado pelos
 // comprovantes de pagamento (ver requestComprovanteUpload acima), que só conhecem o id do
 // fechamento, não a posição dele no array (que pode mudar entre o pedido e a resposta do upload).
-function findFechamento(fechamentoId){
+// Precisa do cenário porque "Replicar cenário" clona o fechamento com o MESMO id pros outros
+// cenários — procurar em todos e ficar com "o que bateu por último" (versão antiga desta função)
+// podia achar a cópia errada, de outro cenário, e o comprovante anexado "sumia" da tela (ver fix
+// de migração acima, em migrateState, que recupera o que já tinha ficado na cópia errada).
+function findFechamento(fechamentoId, scen){
   let found = null;
-  SCEN.forEach(s=> (state.patrocinios[s]||[]).forEach(t=> (t.fechamentos||[]).forEach(f=>{ if(f.id===fechamentoId) found=f; })));
+  (state.patrocinios[scen]||[]).forEach(t=> (t.fechamentos||[]).forEach(f=>{ if(f.id===fechamentoId) found=f; }));
   return found;
 }
 // comprovante de pagamento por empresa fechada (mesma ideia do já existente em Custos) — útil
 // quando a parte paga em dinheiro de verdade (fora da permuta) já tiver sido quitada.
-ACTIONS.attachComprovantePatrocinio = (fechamentoId)=>{
+ACTIONS.attachComprovantePatrocinio = (scen, fechamentoId)=>{
   if(READONLY) return;
   const input = document.getElementById('patrocinioComprovanteFileInput');
   if(!input) return;
@@ -5813,18 +5839,18 @@ ACTIONS.attachComprovantePatrocinio = (fechamentoId)=>{
   input.onchange = ()=>{
     const file = input.files && input.files[0];
     if(!file) return;
-    requestComprovanteUpload('patrocinios', fechamentoId, file);
+    requestComprovanteUpload('patrocinios', fechamentoId, file, scen);
   };
   input.click();
 };
-ACTIONS.viewComprovantePatrocinio = (fechamentoId,ci)=>{
-  const f = findFechamento(fechamentoId);
+ACTIONS.viewComprovantePatrocinio = (scen, fechamentoId, ci)=>{
+  const f = findFechamento(fechamentoId, scen);
   const path = f && f.comprovantes && f.comprovantes[Number(ci)];
   if(path) requestComprovanteView(path);
 };
-ACTIONS.rmComprovantePatrocinio = (fechamentoId,ci)=>{
+ACTIONS.rmComprovantePatrocinio = (scen, fechamentoId, ci)=>{
   if(READONLY) return;
-  const f = findFechamento(fechamentoId);
+  const f = findFechamento(fechamentoId, scen);
   if(!f || !f.comprovantes) return;
   f.comprovantes.splice(Number(ci),1);
   saveState(); render();
