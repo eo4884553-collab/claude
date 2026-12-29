@@ -2095,24 +2095,37 @@ function custosQtdCompradaEfetiva(c){
   const qtdCompradaSugerida = (raw && typeof raw==='object') ? (Number(raw.qty)||0) : (raw!=null ? 1 : 0);
   return (c.qtdComprada==null) ? (qtdCompradaSugerida||0) : (Number(c.qtdComprada)||0);
 }
+// eac básico de um item de Custos (sem qtd/venda/permuta) — extraído pra fora de
+// computeCustosSummary pra poder ser consultado a respeito de QUALQUER outro item da lista (ver
+// custoLinks abaixo), não só do próprio item sendo calculado no momento.
+function custoEacBasico(c){
+  // linha de custo vinculada a uma ativação (ver syncAtivacaoCustos) ou já "aposentada" de um
+  // item de bebida (ver migrateState) não tem um "orçamento inicial" real em Entradas PMO pra
+  // puxar — o path não aponta pra uma chave real de state.entradas.base.marketing — fica 0,
+  // igual a um item novo de custo sem orçamento (??0 cobre qualquer path que não resolva a nada)
+  const orcInicial = c.computed ? computedCostValue(c) : opItemTotal(getPath(state.entradas.base, c.path));
+  const orcAprovado = (c.orcamentoAprovado==null) ? orcInicial : Number(c.orcamentoAprovado);
+  const contratado = Number(c.valorContratado)||0;
+  const eac = Math.max(orcAprovado, contratado);
+  return {orcInicial, orcAprovado, contratado, eac};
+}
 function computeCustosSummary(){
   const qtdVendidaPorLink = qtdVendidaPorCustoLink();
   const permutaPorCusto = permutaDetalhesPorCusto();
   const byId = new Map(state.custos.map(c=>[c.id, c]));
+  // eac de cada item calculado ANTES do loop principal — um custo vinculado (custoLinks, abaixo)
+  // precisa do eac do item ALVO, calculado numa ordem qualquer da lista.
+  const basicoPorId = new Map(state.custos.map(c=> [c.id, custoEacBasico(c)]));
   const rows = state.custos.map(c=>{
-    // linha de custo vinculada a uma ativação (ver syncAtivacaoCustos) ou já "aposentada" de um
-    // item de bebida (ver migrateState) não tem um "orçamento inicial" real em Entradas PMO pra
-    // puxar — o path não aponta pra uma chave real de state.entradas.base.marketing — fica 0,
-    // igual a um item novo de custo sem orçamento (??0 cobre qualquer path que não resolva a nada)
-    const orcInicial = c.computed ? computedCostValue(c) : opItemTotal(getPath(state.entradas.base, c.path));
-    const orcAprovado = (c.orcamentoAprovado==null) ? orcInicial : Number(c.orcamentoAprovado);
-    const contratado = Number(c.valorContratado)||0;
+    const {orcInicial, orcAprovado, contratado, eac} = basicoPorId.get(c.id);
     const pago = Number(c.valorPago)||0;
-    const eac = Math.max(orcAprovado, contratado);
     // controle de venda por item (opcional — só faz sentido pra item com "Qtd. comprada" > 0,
-    // ex.: bebidas/material revendido): custoUnitario vem do valor CONTRATADO (igual EAC, é a
-    // melhor estimativa de custo mesmo antes de pago 100%); custoAlocado só cobra o que foi de
-    // fato vendido (qtdVendida), deixando estoque parado fora da margem realizada
+    // ex.: bebidas/material revendido): custoUnitario vem do EAC (igual ao EAC do resto da aba:
+    // usa o valor CONTRATADO quando já existe, senão cai pro orçamento de Entradas PMO > Custo por
+    // categoria) — sem esse fallback, um item só planejado em Entradas PMO mas ainda sem nada
+    // "contratado" aqui em Custos aparecia com Custo unit. R$0,00 em Vendas › Itens vendidos,
+    // mesmo já tendo um valor unitário real lançado; custoAlocado só cobra o que foi de fato
+    // vendido (qtdVendida), deixando estoque parado fora da margem realizada
     // "Qtd. comprada" começa puxando a Quantidade já lançada em Entradas PMO > Custo por categoria
     // (qualquer grupo) — segue ACOMPANHANDO essa quantidade automaticamente
     // enquanto a pessoa nunca editar o campo aqui (c.qtdComprada ainda null/undefined). No momento
@@ -2121,20 +2134,22 @@ function computeCustosSummary(){
     const qtdComprada = custosQtdCompradaEfetiva(c);
     const qtdVendida = Number(c.qtdVendida)||0;
     const precoVendaUnit = Number(c.precoVendaUnit)||0;
-    const custoUnitario = qtdComprada>0 ? contratado/qtdComprada : 0;
+    const custoUnitario = qtdComprada>0 ? eac/qtdComprada : 0;
     const saldoUnidades = qtdComprada - qtdVendida;
     const faturamento = qtdVendida*precoVendaUnit;
     const custoAlocadoProprio = qtdVendida*custoUnitario;
     // custos agregados (ver custoLinks): um item vendido pode "puxar" o custo de um ou mais outros
     // itens de Custos (ex.: Caipirinha agrega Cachaça + Limão + Açúcar + Copo) — cada item agregado
-    // contribui com valorContratado/quantidade-VENDIDA-somada-de-todo-mundo-que-usa-ele × quanto
-    // ESTA linha vendeu, igual ao rateio de mão de obra das ativações (bebidaCalc), só que rateado
-    // pela quantidade vendida em vez da comprada
+    // contribui com eac/quantidade-VENDIDA-somada-de-todo-mundo-que-usa-ele × quanto ESTA linha
+    // vendeu, igual ao rateio de mão de obra das ativações (bebidaCalc), só que rateado pela
+    // quantidade vendida em vez da comprada. Usa o eac do alvo (não só valorContratado), mesmo
+    // motivo do custoUnitario acima — ex.: Gelo ainda não "contratado" mas já com custo planejado
+    // em Entradas PMO não pode contribuir R$0,00 pro custo da Caipirinha que o usa.
     const custoLinks = (c.custoLinks||[]).filter(Boolean);
     const custoLinkInfos = custoLinks.map(linkId=>{
       const target = byId.get(linkId);
       if(!target) return null;
-      const total = Number(target.valorContratado)||0;
+      const total = (basicoPorId.get(linkId)||{}).eac || 0;
       const qtdCompartilhada = qtdVendidaPorLink[linkId]||0;
       const valorUnit = qtdCompartilhada>0 ? total/qtdCompartilhada : 0;
       return {linkId, label: target.subcategoria, grupo: target.grupo, total, qtdCompartilhada, valorUnit};
